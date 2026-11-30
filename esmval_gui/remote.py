@@ -7,11 +7,13 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 HOST_RE = re.compile(r"^[A-Za-z0-9_.@-]+$")
@@ -20,6 +22,21 @@ CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 STORAGE_RE = re.compile(r"^(?:gdata|scratch)/[A-Za-z0-9_-]+(?:\+(?:gdata|scratch)/[A-Za-z0-9_-]+)*$")
 COMMAND_RE = re.compile(r"^[A-Za-z0-9_./-]+$")
 JOB_RE = re.compile(r"^[0-9]+(?:\.[A-Za-z0-9_.-]+)?$")
+_RECORD_LOCK = threading.RLock()
+ANALYSIS3_RE = re.compile(r"^conda/analysis3(?:-[A-Za-z0-9][A-Za-z0-9_.-]*)?$")
+MODULE_PATHS = "/opt/Modules/modulefiles /apps/Modules/modulefiles /apps/Modules/restricted-modulefiles /g/data/xp65/public/modules"
+
+
+def analysis3_setup(module: str) -> str:
+    if not ANALYSIS3_RE.fullmatch(module):
+        raise ValueError("Select a conda/analysis3 module")
+    return f"module purge; module use {MODULE_PATHS}; module load {module}"
+
+
+def analysis3_versions(username: str) -> list[str]:
+    raw = execute(ssh_target("gadi.nci.org.au", username),
+                  f"module use {MODULE_PATHS} && module -t avail conda/analysis3 2>&1", timeout=25)
+    return sorted(set(re.findall(r"(?<![\w/.-])(conda/analysis3(?:-[A-Za-z0-9][A-Za-z0-9_.-]*)?)(?=[\s()]|$)", raw)), reverse=True)
 
 
 def execution_mode() -> str:
@@ -56,15 +73,33 @@ class RemoteSettings(BaseModel):
     project: str = ""
     queue: str = "normal"
     ncpus: int = Field(default=1, ge=1, le=48)
-    memory_gb: int = Field(default=4, ge=1, le=190)
+    memory_gb: int = Field(default=4, ge=1, le=192)
     walltime: str = "00:20:00"
     jobfs_gb: int = Field(default=10, ge=1, le=400)
     storage: str = ""
     work_dir: str = ""
     esmvaltool_command: str = "esmvaltool"
     setup_command: str = ""
+    analysis3_module: str = ""
     config_dir: str = ""
     config_file: str = ""
+    moppy_source: str = ""
+    output_visibility: Literal['private', 'shared'] = 'private'
+    output_group: str = ''
+
+    @model_validator(mode="after")
+    def selected_runtime(self):
+        if self.analysis3_module:
+            self.setup_command = analysis3_setup(self.analysis3_module)
+            self.esmvaltool_command = "esmvaltool"
+        return self
+
+    @field_validator('output_group')
+    @classmethod
+    def validate_output_group(cls, value):
+        if value and not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}', value):
+            raise ValueError('Use a valid Unix group name')
+        return value
 
     @field_validator("host")
     @classmethod
@@ -113,7 +148,7 @@ class RemoteSettings(BaseModel):
             raise ValueError("Use storage like gdata/ab12+scratch/ab12")
         return value
 
-    @field_validator("work_dir", "config_dir", "config_file")
+    @field_validator("work_dir", "config_dir", "config_file", "moppy_source")
     @classmethod
     def validate_path(cls, value: str) -> str:
         if value and (not value.startswith("/") or not COMMAND_RE.fullmatch(value) or ".." in value.split("/")):
@@ -146,13 +181,41 @@ def validate_resources(settings: RemoteSettings) -> None:
         raise ValueError("For a 1 CPU job, request at most 32 GB or increase CPUs")
     if settings.config_dir and settings.config_file:
         raise ValueError("Choose either a config directory or a config file")
+    if settings.output_visibility == 'shared' and not settings.output_group:
+        raise ValueError('Shared outputs require a Unix group')
+
+
+def shared_output_checks(settings: RemoteSettings) -> list[dict]:
+    if settings.output_visibility != 'shared':
+        return []
+    try:
+        if execution_mode() != 'local':
+            raise ValueError('Shared evaluation outputs require an ARE session')
+        import grp
+        group = grp.getgrnam(settings.output_group)
+        if group.gr_gid not in {*os.getgroups(), os.getegid()}:
+            raise ValueError(f'You are not a member of {settings.output_group}')
+        destination = Path(settings.work_dir).resolve()
+        if not destination.is_dir() or not os.access(destination, os.W_OK | os.X_OK):
+            raise ValueError('Choose an existing shared destination directory that you can write to')
+        for path in (destination, *destination.parents):
+            mode = path.stat()
+            required = 0o5 if path == destination else 0o1
+            permissions = required << 3 if mode.st_gid == group.gr_gid else required
+            if mode.st_mode & permissions != permissions:
+                raise ValueError(f'{settings.output_group} cannot browse {path}; choose an accessible project directory')
+        return [{'level': 'ok', 'label': 'Shared outputs',
+                 'detail': f'New run directories will be readable by {settings.output_group} under {destination}'}]
+    except (KeyError, OSError, ValueError) as exc:
+        return [{'level': 'error', 'label': 'Shared outputs', 'detail': str(exc)}]
 
 
 def check_local_paths(settings: RemoteSettings) -> list[dict]:
     """Check visible mounts and write permissions without creating anything."""
     checks = []
     work = Path(settings.work_dir)
-    for path in (settings.work_dir, settings.config_dir, settings.config_file, settings.esmvaltool_command):
+    for path in (settings.work_dir, settings.config_dir, settings.config_file, settings.esmvaltool_command,
+                 "/g/data/xp65" if settings.analysis3_module else ""):
         match = re.match(r"^/(g/data|scratch)/([A-Za-z0-9_-]+)(?:/|$)", path)
         if match and not Path(f"/{match[1]}/{match[2]}").is_dir():
             mount = f"{'gdata' if match[1] == 'g/data' else 'scratch'}/{match[2]}"
@@ -164,7 +227,17 @@ def check_local_paths(settings: RemoteSettings) -> list[dict]:
     writable = parent.is_dir() and os.access(parent, os.W_OK | os.X_OK)
     checks.append({"level": "ok" if writable else "error", "label": "Working directory",
                    "detail": f"Can create runs under {work}" if writable else f"Cannot write under {work}. Check the path, ARE Storage mounts and permissions."})
+    checks.extend(shared_output_checks(settings))
     return checks
+
+
+def runtime_setup(settings: RemoteSettings) -> str:
+    """Use the same optional MOPPy checkout for checks and PBS execution."""
+    parts = [settings.setup_command] if settings.setup_command else []
+    if settings.moppy_source:
+        parts += [f'export PYTHONPATH={shlex.quote(settings.moppy_source)}${{PYTHONPATH:+:$PYTHONPATH}}',
+                  'export ACCESS_MOPPY_DISABLE_UPDATE_CHECK=1 PYTHONDONTWRITEBYTECODE=1']
+    return "; ".join(parts)
 
 
 def script_for(settings: RemoteSettings, recipe_path: str, remote_dir: str) -> str:
@@ -181,7 +254,9 @@ def script_for(settings: RemoteSettings, recipe_path: str, remote_dir: str) -> s
         f"#PBS -l walltime={settings.walltime}",
     ]
     storage = list(filter(None, settings.storage.split("+")))
-    for path in (remote_dir, settings.esmvaltool_command, settings.config_file, settings.config_dir):
+    if settings.analysis3_module and "gdata/xp65" not in storage:
+        storage.append("gdata/xp65")
+    for path in (remote_dir, settings.esmvaltool_command, settings.config_file, settings.config_dir, settings.moppy_source):
         match = re.match(r"^/(g/data|scratch)/([A-Za-z0-9_-]+)(?:/|$)", path)
         if match:
             item = f"{'gdata' if match[1] == 'g/data' else 'scratch'}/{match[2]}"
@@ -194,14 +269,17 @@ def script_for(settings: RemoteSettings, recipe_path: str, remote_dir: str) -> s
         f"#PBS -e {remote_dir}/pbs-stderr.txt",
         "set -euo pipefail",
         f"cd {shlex.quote(remote_dir)}",
-        "umask 077",
+        "umask 027" if settings.output_visibility == 'shared' else "umask 077",
         "exec > stdout.txt 2> stderr.txt",
         "trap 'studio_exit=$?; printf \"%s\\n\" \"$studio_exit\" > .studio-exit-code.tmp; mv .studio-exit-code.tmp .studio-exit-code' EXIT",
         "mkdir -p output",
         f"export OMP_NUM_THREADS={settings.ncpus}",
     ]
-    if settings.setup_command:
-        lines.append(settings.setup_command)
+    if runtime_setup(settings):
+        lines.append(runtime_setup(settings))
+    # Environment setup scripts may change the mask. Apply the chosen visibility
+    # again before the diagnostic creates files in its isolated run directory.
+    lines.append('umask 027' if settings.output_visibility == 'shared' else 'umask 077')
     if settings.config_dir:
         lines.append(f"export ESMVALTOOL_CONFIG_DIR={shlex.quote(settings.config_dir)}")
     command = shlex.quote(settings.esmvaltool_command)
@@ -267,7 +345,7 @@ def ssh(host: str, command: str, data: str | None = None, timeout: int = 35) -> 
     return stdout
 
 
-def probe(host: str, command: str = "esmvaltool", setup: str = "") -> dict:
+def probe(host: str, command: str = "esmvaltool", setup: str = "", *, allow_fallback: bool = True) -> dict:
     if not HOST_RE.fullmatch(host) or host.startswith("-"):
         raise ValueError("Invalid SSH host")
     if not COMMAND_RE.fullmatch(command):
@@ -276,7 +354,7 @@ def probe(host: str, command: str = "esmvaltool", setup: str = "") -> dict:
         raise ValueError("Invalid setup command")
     preamble = f"set -e; {setup}; " if setup else ""
     executable_check = f"command -v {shlex.quote(command)} 2>/dev/null || true; "
-    if command == "esmvaltool":
+    if command == "esmvaltool" and allow_fallback:
         executable_check += (
             'if ! command -v esmvaltool >/dev/null 2>&1 && test -r "$HOME/.conda/environments.txt"; then '
             'while IFS= read -r env; do if test -x "$env/bin/esmvaltool"; then '
@@ -359,8 +437,8 @@ def inspect_scripts(host: str, executable: str, paths: list[str], setup: str = "
     """Inspect installed scripts and preprocessor API without starting a job."""
     if not executable.startswith("/") or not COMMAND_RE.fullmatch(executable):
         raise ValueError("An absolute ESMValTool executable is needed to check installed scripts")
-    if any(path.startswith("/") or ".." in path.split("/") for path in paths):
-        raise ValueError("Installed script checks require relative paths")
+    if any(".." in path.split("/") or any(ch in path for ch in "\0\r\n") for path in paths):
+        raise ValueError("Invalid diagnostic script path")
     if any(ch in setup for ch in "\r\n\0"):
         raise ValueError("Invalid setup command")
     python = str(Path(executable).parent / "python")
@@ -373,19 +451,39 @@ def inspect_scripts(host: str, executable: str, paths: list[str], setup: str = "
         raise ValueError(f"Could not inspect diagnostic scripts: {exc}") from exc
 
 
-def submit(settings: RemoteSettings, recipe: str, state_dir: Path, title: str = "recipe.yml") -> dict:
+def submit(settings: RemoteSettings, recipe: str, state_dir: Path, title: str = "recipe.yml",
+           *, recipe_path: str | None = None, run_id: str | None = None,
+           evaluation_id: str | None = None, evaluation_block_id: str | None = None) -> dict:
     validate_resources(settings)
+    from . import native
+    if native.has_native(recipe):
+        listing = native.inventory(settings, projects={f.get("project") for _, f in native.requests(recipe) if native.is_native(f)})
+        errors = [item["detail"] for item in native.check_requests(recipe, listing) if item["level"] == "error"]
+        if errors:
+            raise ValueError("Native input check failed: " + "; ".join(errors))
+        missing_storage = set(listing["storage"]) - set(settings.storage.split("+"))
+        if missing_storage:
+            raise ValueError("Review native storage before submission; add " + "+".join(sorted(missing_storage)))
+    sharing_errors = [check['detail'] for check in shared_output_checks(settings) if check['level'] == 'error']
+    if sharing_errors:
+        raise ValueError('; '.join(sharing_errors))
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    run_id = uuid.uuid4().hex[:12]
+    run_id = run_id or uuid.uuid4().hex[:12]
+    if not re.fullmatch(r'[a-f0-9]{12}', run_id) or (state_dir / f'{run_id}.json').exists():
+        raise ValueError('Invalid or previously submitted run identifier')
     remote_dir = posixpath.join(settings.work_dir, run_id)
+    library_path = recipe_path
     recipe_path = posixpath.join(remote_dir, "recipe.yml")
     job_path = posixpath.join(remote_dir, "job.pbs")
     script = script_for(settings, recipe_path, remote_dir)
     remote = shlex.quote(remote_dir)
+    create_directory = (f'mkdir {remote} && chgrp {shlex.quote(settings.output_group)} {remote} && chmod 2750 {remote}'
+                        if settings.output_visibility == 'shared' else f'mkdir -p {remote} && chmod 700 {remote}')
+    mask = '027' if settings.output_visibility == 'shared' else '077'
     for stage, command, data in (
-        ("create the working directory", f"mkdir -p {remote} && chmod 700 {remote}", None),
-        ("upload the recipe", f"cat > {shlex.quote(recipe_path)}", recipe),
-        ("upload the PBS script", f"cat > {shlex.quote(job_path)}", script),
+        ("create the working directory", create_directory, None),
+        ("upload the recipe", f"umask {mask}; cat > {shlex.quote(recipe_path)}", recipe),
+        ("upload the PBS script", f"umask {mask}; cat > {shlex.quote(job_path)}", script),
     ):
         try:
             execute(settings.ssh_target, command, data)
@@ -404,7 +502,16 @@ def submit(settings: RemoteSettings, recipe: str, state_dir: Path, title: str = 
         "transport": execution_mode(), "output_dir": posixpath.join(remote_dir, "output"),
         "submitted_at": datetime.now(timezone.utc).isoformat(),
         "project": settings.project, "queue": settings.queue,
+        "recipe_path": library_path,
+        "analysis3_module": settings.analysis3_module,
+        "moppy_source": settings.moppy_source,
+        "config_dir": settings.config_dir, "config_file": settings.config_file,
+        "output_visibility": settings.output_visibility, "output_group": settings.output_group,
+        "requested_resources": {"ncpus": settings.ncpus, "mem": f"{settings.memory_gb}GB",
+                                "jobfs": f"{settings.jobfs_gb}GB", "walltime": settings.walltime},
     }
+    if evaluation_id:
+        record.update(evaluation_id=evaluation_id, evaluation_block_id=evaluation_block_id)
     (state_dir / f"{run_id}.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
     return record
 
@@ -419,6 +526,9 @@ def read_job(state_dir: Path, run_id: str) -> dict:
 
 
 def status(record: dict) -> dict:
+    previous = record.get("last_status", {})
+    record = {**record, "resources_used": previous.get("resources_used", {}),
+              "usage_checked_at": previous.get("usage_checked_at")}
     if record.get("cancelled"):
         return {**record, "state": "cancelled", "exit_status": None}
     job_id = record["job_id"]
@@ -438,13 +548,42 @@ def status(record: dict) -> dict:
                 return {**record, "state": "finished" if int(code) == 0 else "failed", "exit_status": int(code)}
         except (KeyError, RuntimeError):
             pass
-        return {**record, "state": "unknown", "detail": str(exc)}
+        cached_state = previous.get("state")
+        return {**record, "state": cached_state if cached_state in {"finished", "failed"} else "unknown",
+                "exit_status": previous.get("exit_status"), "detail": str(exc), "stale": True}
     match = re.search(r"\bjob_state\s*=\s*([A-Z])", raw)
     exit_match = re.search(r"\bExit_status\s*=\s*(-?\d+)", raw)
-    state = {"Q": "queued", "R": "running", "H": "held", "F": "finished", "E": "exiting"}.get(match[1], "unknown") if match else "unknown"
+    state = {"Q": "queued", "R": "running", "H": "held", "F": "finished", "E": "exiting",
+             "B": "running", "S": "suspended", "U": "suspended", "W": "waiting", "T": "moving"}.get(match[1], "unknown") if match else "unknown"
     if state == "finished" and exit_match and int(exit_match[1]) != 0:
         state = "failed"
-    return {**record, "state": state, "exit_status": int(exit_match[1]) if exit_match else None}
+    used = dict(re.findall(r"^\s*resources_used\.([A-Za-z0-9_]+)\s*=\s*([^\r\n]+)", raw, re.MULTILINE))
+    requested = dict(re.findall(r"^\s*Resource_List\.(ncpus|mem|jobfs|walltime)\s*=\s*([^\r\n]+)", raw, re.MULTILINE))
+    return {**record, "state": state, "exit_status": int(exit_match[1]) if exit_match else None,
+            "resources_used": {**record["resources_used"], **{key: value.strip() for key, value in used.items()}},
+            "requested_resources": {**record.get("requested_resources", {}), **requested},
+            "usage_checked_at": datetime.now(timezone.utc).isoformat() if used else record["usage_checked_at"]}
+
+
+def update_record(state_dir: Path, run_id: str, changes: dict) -> dict:
+    """Merge and atomically replace records so polling cannot undo cancellation."""
+    with _RECORD_LOCK:
+        record = {**read_job(state_dir, run_id), **changes}
+        target = state_dir / f"{run_id}.json"
+        temporary = target.with_suffix(".tmp")
+        temporary.write_text(json.dumps(record, indent=2), encoding="utf-8")
+        temporary.replace(target)
+        return record
+
+
+def refresh_status(state_dir: Path, run_id: str) -> dict:
+    current = status(read_job(state_dir, run_id))
+    snapshot = {key: current[key] for key in
+                ("state", "exit_status", "resources_used", "usage_checked_at", "detail", "stale") if key in current}
+    snapshot["checked_at"] = datetime.now(timezone.utc).isoformat()
+    saved = update_record(state_dir, run_id, {"last_status": snapshot,
+                                            "requested_resources": current.get("requested_resources", {})})
+    return {**saved, **snapshot, **({"state": "cancelled"} if saved.get("cancelled") else {})}
 
 
 def cancel(state_dir: Path, record: dict) -> dict:
@@ -455,8 +594,7 @@ def cancel(state_dir: Path, record: dict) -> dict:
     if current["state"] in ("finished", "failed", "cancelled"):
         raise ValueError("Job is already finished or cancelled")
     execute(record["host"], f"qdel {shlex.quote(job_id)}", transport=record.get("transport", "ssh"))
-    record["cancelled"] = True
-    (state_dir / f"{record['id']}.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+    record = update_record(state_dir, record["id"], {"cancelled": True})
     return {**record, "state": "cancelled"}
 
 
