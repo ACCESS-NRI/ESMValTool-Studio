@@ -73,10 +73,13 @@ in Studio. Ending the ARE session does not cancel those diagnostic jobs.
 4. Select resources, **Review & check**, then **Queue job**. Preflight checks
    runtime/configuration access, PBS, working-directory permissions and visible
    project mounts. It does not establish that the exact climate input files exist.
-5. In **Runs**, select the job to see its status and live logs. Active selected
-   runs refresh every 30 seconds while the page is visible. Use **Cancel job**
-   when needed; completed jobs remain in the run history.
-6. Open **Results**, or select **View results** on the run, to explore ESMValTool's
+5. Open a recipe's **Runs** tab to browse its previous runs and monitor their
+   status. Select **Monitor / logs** to track stdout and stderr in the separate
+   **Logs** tab. Active runs refresh every 30 seconds while the page is visible.
+   Use **Cancel job** when needed; completed jobs remain in the run history.
+   **All runs** includes runs from every recipe and older runs without a linked
+   library recipe.
+6. Open the recipe's **Results** tab, or select **Results** on a run, to explore ESMValTool's
    generated HTML report in a full-width workspace. Its filters and relative
    links remain available; **Open in new tab** opens the report separately.
    Switch to **Files** to filter or search individual outputs. Images and PDF
@@ -84,6 +87,10 @@ in Studio. Ending the ARE session does not cancel those diagnostic jobs.
    text. **Download file** returns the original file, including NetCDF data or
    a complete PDF. Report links expire after one hour; **Refresh results** or
    **Report home** renews them.
+
+The landing page shows a searchable recipe gallery with titles and example
+figures. Select a card to open its recipe. Studio displays the logo and a loading
+indicator while the recipe library loads.
 
 Each run contains `recipe.yml`, `job.pbs`, live `stdout.txt`/`stderr.txt`, PBS spool
 logs, an exit-code marker and `output/`. The output directory is passed explicitly
@@ -224,3 +231,30 @@ Do not set the ARE deployment marker in standalone launch scripts. The normal
 standalone launcher clears an inherited marker; SSH access to Gadi does not grant
 access to these features. The recipe editor and single-recipe submission remain
 available to other users.
+
+### Evaluation blocks
+
+The Evaluation blocks panel saves named recipe collections and optional additive
+dataset facets under `~/.local/state/esmvaltool-studio-are/evaluations`. Definitions,
+prepared YAML snapshots and run reports persist across sessions. Evaluation
+submission and history APIs use the same ARE allowlist as Recipe monitor.
+
+Each block chooses a Gadi output directory. Private run directories are owner-only;
+shared directories use the selected Unix group, setgid inheritance, directories
+with mode 2750 and an output umask of 027. The user must belong to that group, the
+destination must already exist and be writable, and the group must be able to
+traverse its parents and browse the destination. Existing directories are never
+chmodded. Required filesystems must be included in ARE Storage. Shared files are
+accessible through Gadi; Studio history is still private to the submitting account.
+
+Queueing runs in the Studio server process, so the browser can close but the ARE
+session must remain running. Restarting Studio retains history and checks but
+does not resume submissions automatically. A recipe claimed for submission is
+never retried in the same evaluation after an interrupted or uncertain qsub;
+inspect qstat and its recorded run directory before creating another run.
+
+The Release test preset selects all paths in the current library. A release label
+records intent only: administrators must provide the intended library version,
+and users must select its matching runtime. Reports classify confirmed zero exits
+as passed, nonzero exits as failed, and retain preflight failures and unknown PBS
+states separately. JSON reports include recipe hashes, settings and observations.

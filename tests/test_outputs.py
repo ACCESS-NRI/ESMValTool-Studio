@@ -1,3 +1,4 @@
+import base64
 import json
 import importlib.util
 import os
@@ -94,12 +95,68 @@ class OutputTests(unittest.TestCase):
             self.assertIn("sandbox allow-scripts allow-downloads;", report.headers["Content-Security-Policy"])
             self.assertNotIn("allow-same-origin", report.headers["Content-Security-Policy"])
             self.assertEqual(report.headers["Referrer-Policy"], "no-referrer")
+            self.assertIn('src="data:image/svg+xml;base64,', report.body.decode())
             self.assertEqual(app.report_file(run, ticket, "recipe/plots/a plot.svg").media_type, "image/svg+xml")
             for directory in ("recipe/plots", "recipe/plots/"):
                 listing = app.report_file(run, ticket, directory).body.decode()
                 href = listing.split('href="')[1].split('"')[0]
                 self.assertEqual(urljoin(f"https://studio/reports/{run}/{ticket}/{directory}", href),
                                  f"https://studio/reports/{run}/{ticket}/recipe/plots/a%20plot.svg")
+
+    def test_report_embeds_encoded_relative_figures_without_changing_source_or_controls(self):
+        (self.output / "recipe/plots").mkdir(parents=True)
+        images = {"a plot.png": b"png", "b & c.SVG": b'<svg xmlns="http://www.w3.org/2000/svg"/>'}
+        for name, content in images.items():
+            (self.output / "recipe/plots" / name).write_bytes(content)
+        source = '''<!doctype html><html><body>
+<!-- <img src="missing-comment.png"> -->
+<script>const example = '<img src="missing-script.png">';</script>
+<button onclick="document.body.dataset.filtered = 'yes'">Filter</button>
+<a href="plots/a%20plot.png"><img class='figure-img' src='plots/a%20plot.png?version=1' alt='Map &amp; caption'></a>
+<IMG loading="lazy" SRC="../recipe/plots/b%20%26%20c.SVG#view" />
+<img src="https://raw.githubusercontent.com/logo.png"><img src="data:image/png;base64,cG5n">
+</body></html>'''
+        report = self.output / "recipe/index.html"
+        report.write_text(source)
+        rendered = outputs.render_report(self.record, "recipe/index.html")
+        self.assertEqual(report.read_text(), source)
+        for content in images.values():
+            self.assertIn(base64.b64encode(content).decode(), rendered)
+        self.assertIn('href="plots/a%20plot.png"', rendered)
+        self.assertIn('alt="Map &amp; caption"', rendered)
+        self.assertIn('loading="lazy"', rendered)
+        for line in source.splitlines():
+            if not line.startswith(('<a ', '<IMG ')):
+                self.assertIn(line, rendered)
+        self.assertNotIn('could not be embedded', rendered)
+
+    def test_report_never_embeds_files_outside_this_run_or_follows_symlinks(self):
+        (self.root / "secret.png").write_bytes(b"secret-image-bytes")
+        (self.output / "linked.png").symlink_to(self.root / "secret.png")
+        (self.output / "linked-dir").symlink_to(self.root, target_is_directory=True)
+        sources = ['../../secret.png', '%2e%2e/%2e%2e/secret.png', 'linked.png',
+                   'linked-dir/secret.png', '%2Fsecret.png', r'..\secret.png',
+                   str(self.root / 'secret.png'), 'file://' + str(self.root / 'secret.png'),
+                   '//example.com/image.png', 'https://example.com/image.png']
+        source = ''.join(f'<img src="{src}">' for src in sources)
+        (self.output / "index.html").write_text(source)
+        rendered = outputs.render_report(self.record, "index.html")
+        self.assertNotIn('data:image/', rendered)
+        self.assertNotIn(base64.b64encode(b"secret-image-bytes").decode(), rendered)
+        self.assertIn(source, rendered)
+
+    def test_missing_or_oversized_report_figures_do_not_hide_valid_figures(self):
+        (self.output / "small.png").write_bytes(b"png")
+        (self.output / "large.png").write_bytes(b"large")
+        (self.output / "index.html").write_text(
+            '<img src="missing.png"><img src="large.png"><img src="small.png"><img src="small.png">')
+        with patch.object(outputs, 'MAX_REPORT_IMAGE_BYTES', 4):
+            rendered = outputs.render_report(self.record, 'index.html')
+        self.assertEqual(rendered.count('data:image/png;base64,'), 1)
+        self.assertIn('3 report image(s) could not be embedded', rendered)
+        self.assertIn('Files view', rendered)
+        with patch.object(outputs, 'MAX_PREVIEW_BYTES', 1), self.assertRaisesRegex(ValueError, 'HTML report exceeds'):
+            outputs.render_report(self.record, 'index.html')
 
     def test_report_capability_rejects_expiry_wrong_run_and_escape(self):
         ticket = outputs.report_ticket(self.record["id"])
