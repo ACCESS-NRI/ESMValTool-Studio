@@ -18,6 +18,7 @@ const realmNames = { atmos: 'Atmosphere', atmosChem: 'Atmospheric chemistry', la
 const realmLabel = (realm) => realmNames[realm] || realm;
 const observationProjects = new Set(['obs', 'obs6', 'obs4mips', 'ana4mips']);
 const libraryFilters = { projects: new Set(), datasets: new Set(), variables: new Set() };
+const libraryLoadingMarkup = $('recipeCards').innerHTML;
 const state = { yaml: '', summary: null, name: '', libraryInfo: null, dirty: false, selected: null, jobs: [], selectedJob: null, parseTimer: null, draftTimer: null, figureUrl: null, figureSource: null, figureRequest: 0, catalogue: null, builderProfile: '', builderBrick: '', builderEditing: false, isNewRecipe: false, recipePreviewTimer: null, recipePreviewVersion: 0, configFiles: [], configSummary: null, configVersion: 0 };
 Object.assign(state, {executionMode: 'ssh', outputFiles: [], outputPath: null, outputUrl: null, outputRequest: 0, jobRequest: 0, reportRequest: 0, reportPath: null});
 let accessToken = sessionStorage.getItem(tokenKey) || '';
@@ -34,17 +35,22 @@ setTheme(document.documentElement.dataset.theme);
 $('themeToggle').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
 function persistDraft() {
   clearTimeout(state.draftTimer);
-  if (!state.dirty || !state.yaml) { sessionStorage.removeItem(draftKey); return; }
-  state.draftTimer = setTimeout(() => {
-    try { sessionStorage.setItem(draftKey, JSON.stringify({yaml: state.yaml, name: state.name, libraryPath: state.libraryPath, savedAt: Date.now()})); }
-    catch (_) { toast('Draft recovery is unavailable in this browser session.', true); }
-  }, 500);
+  if ((!state.dirty && !globalThis.StudioUX?.hasPending()) || !state.yaml) { sessionStorage.removeItem(draftKey); return; }
+  state.draftTimer = setTimeout(flushDraft, 500);
+}
+function flushDraft() {
+  clearTimeout(state.draftTimer);
+  try {
+    if ((!state.dirty && !globalThis.StudioUX?.hasPending()) || !state.yaml) sessionStorage.removeItem(draftKey);
+    else sessionStorage.setItem(draftKey, JSON.stringify({yaml: state.yaml, name: state.name, libraryPath: state.libraryPath, savedAt: Date.now(), componentDrafts: globalThis.StudioUX?.getDrafts()}));
+  } catch (_) { toast('Draft recovery is unavailable in this browser session.', true); }
 }
 function canReplaceRecipe() {
-  return !state.dirty || window.confirm('This recipe has unsaved edits. Replace it and discard those edits?');
+  return (!state.dirty && !globalThis.StudioUX?.hasPending()) || window.confirm('This recipe has unsaved edits. Replace it and discard those edits?');
 }
 window.addEventListener('beforeunload', (event) => {
-  if (state.dirty || state.batchBusy) { event.preventDefault(); event.returnValue = ''; }
+  flushDraft();
+  if (state.dirty || globalThis.StudioUX?.hasPending() || state.evaluationDirty || state.batchBusy) { event.preventDefault(); event.returnValue = ''; }
 });
 
 function showAuth(message = '') {
@@ -61,7 +67,7 @@ async function api(path, options = {}) {
   const response = await fetch(appUrl('api' + path), { ...options, headers: { 'Content-Type': 'application/json', ...requestHeaders(), ...options.headers } });
   const body = await response.json();
   if (response.status === 401) showAuth('The token is missing or no longer valid. Enter the token from the server terminal.');
-  if (response.status === 403 && (path.startsWith('/jobs') || path.startsWith('/recipe-monitor'))) {
+  if (response.status === 403 && (path.startsWith('/jobs') || path.startsWith('/recipe-monitor') || path.startsWith('/evaluation-runs') || /^\/evaluation-blocks\/[^/]+\/runs/.test(path))) {
     resetMonitorAccess();
     showMonitorAccess(typeof body.detail === 'string' ? body.detail : 'ARE run access was denied.');
   }
@@ -149,31 +155,146 @@ function toast(message, error = false) {
   const node = $('toast'); node.textContent = message; node.classList.toggle('error', error); node.classList.add('show');
   clearTimeout(node.timer); node.timer = setTimeout(() => node.classList.remove('show'), 4200);
 }
+const runTabs = ['runs', 'results', 'logs'];
+const activeJobStates = ['queued', 'running', 'held', 'waiting', 'exiting', 'suspended', 'moving'];
+const navigation = {ready: false, restoring: false, queued: false, replace: false};
+const navigationKey = 'esmvalStudioNavigation';
+const editorTabs = ['pipeline', 'builder', 'yaml', 'changes', 'config', ...runTabs];
+const evaluationPanes = ['definition', 'gallery', 'runs'];
+function currentNavigation() {
+  const route = {view: state.view || 'gallery'};
+  if (isRecipeView()) route.tab = state.editorTab || 'pipeline';
+  if (route.view === 'evaluations') route.pane = evaluationState.pane;
+  return route;
+}
+function writeNavigation(replace = false) {
+  const route = currentNavigation();
+  if (!replace && JSON.stringify(window.history.state?.[navigationKey]) === JSON.stringify(route)) return;
+  // Keep the current URL, including ARE's proxy prefix, and store only view names.
+  window.history[replace ? 'replaceState' : 'pushState']({...window.history.state, [navigationKey]: route}, '');
+}
+function recordNavigation(replace = false) {
+  if (!navigation.ready || navigation.restoring) return;
+  navigation.replace ||= replace;
+  if (navigation.queued) return;
+  navigation.queued = true;
+  // Opening a recipe may select Pipeline and then Results in the same action.
+  // Record the final view once, without adding an intermediate Back stop.
+  queueMicrotask(() => {
+    navigation.queued = false;
+    const replace = navigation.replace;
+    navigation.replace = false;
+    writeNavigation(replace);
+  });
+}
+function restoreNavigation(route) {
+  let view = ['gallery', 'editor', 'recipe-results', 'evaluations', 'monitor', ...runTabs].includes(route.view) ? route.view : 'gallery';
+  let tab = editorTabs.includes(route.tab) ? route.tab : 'pipeline';
+  if ((runTabs.includes(view) && !state.runAccess) || (view === 'monitor' && (!state.runAccess || !state.monitorUser))) view = state.yaml ? 'editor' : 'gallery';
+  if (view === 'editor' && !state.yaml) view = 'gallery';
+  if (view === 'recipe-results' && (!state.resultRecipe || !state.runAccess)) view = 'evaluations';
+  if (view === 'recipe-results' && !runTabs.includes(tab)) tab = 'results';
+  if (runTabs.includes(tab) && !state.runAccess) tab = 'pipeline';
+  navigation.restoring = true;
+  try {
+    if (['editor', 'recipe-results'].includes(view)) setTab(tab, view);
+    else {
+      setView(view);
+      if (view === 'evaluations' && evaluationPanes.includes(route.pane)) evaluationPane(route.pane, false);
+    }
+  } finally { navigation.restoring = false; }
+  // Normalize entries whose view is no longer available, without trapping Back.
+  writeNavigation(true);
+}
+function initializeNavigation() {
+  navigation.ready = true;
+  writeNavigation(true);
+  window.addEventListener('popstate', (event) => {
+    const route = event.state?.[navigationKey];
+    if (route) restoreNavigation(route);
+  });
+}
+function isRecipeView() { return ['editor', 'recipe-results'].includes(state.view); }
+function activeEvaluationRecipe() { return state.view === 'recipe-results' ? state.resultRecipe : state.view === 'editor' ? state.evaluationRecipe : null; }
+function activeRunTab() { return isRecipeView() ? state.editorTab : state.view; }
+function showRunTab(name) { if (isRecipeView()) setTab(name); else setView(name); }
 function setView(name) {
-  if (['runs', 'results', 'monitor'].includes(name) && !state.runAccess) return;
+  if ([...runTabs, 'monitor', 'recipe-results'].includes(name) && !state.runAccess) return;
   if (name === 'monitor' && !state.monitorUser) return;
   state.view = name;
-  const editing = name === 'editor';
-  $('recipeWorkspace').hidden = !editing;
-  $('studioGlobalView').hidden = editing;
+  const editing = isRecipeView();
+  const evaluation = activeEvaluationRecipe();
+  const browsing = name === 'gallery';
+  $('recipeWorkspace').hidden = !(editing || browsing);
+  $('studioGlobalView').hidden = editing || browsing;
+  $('recipeGallery').hidden = !browsing;
+  $('recipeEditor').hidden = !editing;
+  const recipeRuns = editing && runTabs.includes(state.editorTab);
+  const wideRecipe = recipeRuns || (editing && state.editorTab === 'changes');
+  $('recipeInspector').hidden = !editing || wideRecipe;
+  $('recipeList').hidden = !editing;
+  $('librarySidebar').hidden = !!evaluation;
+  $('evaluationSidebar').hidden = !evaluation;
+  $('recipeGalleryBack').hidden = !!evaluation;
+  $('evaluationRecipeBack').hidden = !evaluation;
+  $('validationStatus').hidden = name === 'recipe-results';
+  $('saveFile').hidden = $('runButton').hidden = name === 'recipe-results';
+  $('resumeRecipe').hidden = !state.yaml;
   document.querySelector('.shell').classList.toggle('global-view-active', !editing);
+  document.querySelector('.shell').classList.toggle('gallery-view-active', browsing);
+  document.querySelector('.shell').classList.toggle('recipe-runs-active', wideRecipe);
+  document.querySelector('.shell').classList.toggle('results-only', name === 'recipe-results');
+  document.body.classList.toggle('gallery-active', browsing);
+  if (state.openingRequest) {
+    state.libraryRequest++;
+    state.openingRequest = null;
+    $('recipeLoading').hidden = true;
+    $('recipeWorkspace').removeAttribute('aria-busy');
+  }
   document.querySelectorAll('[data-view]').forEach((button) => {
-    const active = button.dataset.view === name;
+    const active = button.dataset.view === name || (editing && button.dataset.view === (evaluation ? 'evaluations' : 'gallery'));
     button.classList.toggle('active', active);
     if (active) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   });
-  for (const view of ['runs', 'monitor', 'results']) $(view + 'Tab').classList.toggle('active', view === name);
-  if (name === 'runs') refreshJobs();
-  if (name === 'results') refreshJobs();
+  if (editing || runTabs.includes(name)) {
+    const parent = editing ? $('recipeEditor') : $('studioGlobalView');
+    for (const view of runTabs) if ($(view + 'Tab').parentElement !== parent) parent.append($(view + 'Tab'));
+    syncRunContext();
+  }
+  for (const view of ['pipeline', 'builder', 'yaml', 'changes', 'config', ...runTabs, 'monitor', 'evaluations']) {
+    $(view + 'Tab').classList.toggle('active', editing ? view === (state.editorTab || 'pipeline') : view === name);
+  }
+  document.querySelectorAll('[data-tab]').forEach((tab) => {
+    tab.classList.toggle('active', tab.dataset.tab === (state.editorTab || 'pipeline'));
+    tab.hidden = runTabs.includes(tab.dataset.tab) ? !state.runAccess : name === 'recipe-results';
+  });
+  if (editing) renderRecipeHeading();
+  if (typeof renderEvaluationRecipeContext === 'function') renderEvaluationRecipeContext();
+  if (runTabs.includes(activeRunTab())) refreshJobs();
   if (name === 'monitor') loadMonitor();
+  if (name === 'evaluations') loadEvaluations();
+  if (name !== 'evaluations' && typeof evaluationState !== 'undefined') clearGalleryFigures(evaluationState);
+  if (editing && state.editorTab === 'changes') renderRecipeChanges();
+  if (browsing && state.library) renderLibrary();
+  if (!browsing) clearGalleryFigures();
   if (editing) scheduleConnections();
+  globalThis.StudioUX?.renderRunNavigation();
+  recordNavigation();
 }
-function setTab(name) {
-  setView('editor');
-  document.querySelectorAll('[data-tab]').forEach((tab) => tab.classList.toggle('active', tab.dataset.tab === name));
-  ['pipeline', 'builder', 'yaml', 'config'].forEach((tab) => $(tab + 'Tab').classList.toggle('active', tab === name));
+function setTab(name, view = state.view === 'recipe-results' && runTabs.includes(name) ? 'recipe-results' : 'editor') {
+  if (runTabs.includes(name) && !state.runAccess) return;
+  state.editorTab = name;
+  setView(view);
   if (name === 'builder') renderBuilder();
+}
+function renderRecipeHeading() {
+  const context = activeEvaluationRecipe();
+  const resultsOnly = state.view === 'recipe-results';
+  const item = resultsOnly ? state.library?.find(item => item.path === context.path) : null;
+  $('recipeTitle').textContent = resultsOnly ? item?.title || context.path.split('/').pop() : state.summary?.title || state.libraryInfo?.title || state.name || 'Recipe';
+  $('recipeDescription').textContent = resultsOnly ? 'Results from this evaluation recipe.' : state.summary?.description || 'ESMValTool recipe';
+  $('recipePath').textContent = context?.path || state.libraryPath || state.name || '';
 }
 function configOrigin(summary, path) {
   return summary.origins.find((item) => JSON.stringify(item.path) === JSON.stringify(path))?.file || '';
@@ -259,21 +380,26 @@ function updateYamlFeedback(summary) {
   const messages = summary?.messages || [];
   setYamlFeedback(messages.length ? messages.join('\n') : '', messages.length ? 'issue' : '');
 }
-function setRecipe(yaml, name, dirty = false, libraryInfo = null, isNewRecipe = false, libraryPath = null) {
+function setRecipe(yaml, name, dirty = false, libraryInfo = null, isNewRecipe = false, libraryPath = null, componentDrafts = {}, initialTab = 'pipeline') {
   state.libraryRequest = (state.libraryRequest || 0) + 1;
   state.recipeVersion = (state.recipeVersion || 0) + 1;
   state.fileHandle = null;
   state.libraryPath = libraryPath;
-  state.yaml = yaml; state.name = name; state.libraryInfo = libraryInfo; state.dirty = dirty; state.selected = null; state.builderProfile = ''; state.builderBrick = ''; state.isNewRecipe = isNewRecipe;
+  state.evaluationRecipe = null;
+  state.recipeBaseline = yaml;
+  $('evaluationRecipeContext').hidden = true;
+  $('recipeComparison').innerHTML = '<option value="opened">Recipe when opened</option>';
+  state.yaml = yaml; state.name = name; state.summary = null; state.libraryInfo = libraryInfo; state.dirty = dirty; state.selected = null; state.builderProfile = ''; state.builderBrick = ''; state.isNewRecipe = isNewRecipe;
+  globalThis.StudioUX?.resetRecipe(yaml, !dirty, componentDrafts);
   $('yamlEditor').value = yaml; $('documentName').textContent = name; $('yamlFileName').textContent = name.split('/').pop() || 'recipe.yml'; $('dirtyMark').hidden = !dirty;
   persistDraft();
   setYamlFeedback(); $('recipeGuide').hidden = true;
-  parseCurrent(); setTab('pipeline');
+  parseCurrent(); if (initialTab) setTab(initialTab, 'editor');
 }
 const recipeFileTypes = [{description: 'ESMValTool recipe YAML', accept: {'text/yaml': ['.yml', '.yaml']}}];
 async function saveRecipe(saveAs = false) {
   if (!state.yaml) return toast('Open or create a recipe first.', true);
-  if (state.savingRecipe) return;
+  if (state.savingRecipe || globalThis.StudioUX?.ensureApplied() === false) return;
   const source = state.yaml;
   const version = state.recipeVersion;
   const filename = state.name.split('/').pop() || 'recipe.yml';
@@ -301,6 +427,7 @@ async function saveRecipe(saveAs = false) {
     state.fileHandle = handle;
     state.name = handle.name;
     $('documentName').textContent = handle.name; $('yamlFileName').textContent = handle.name;
+    globalThis.StudioUX?.didSave(source);
     state.dirty = state.yaml !== source;
     $('dirtyMark').hidden = !state.dirty;
     persistDraft();
@@ -330,12 +457,13 @@ async function openRecipeFile() {
   }
 }
 async function parseCurrent() {
+  if (state.selected) $('inspectorContent').innerHTML = '<p class="empty" role="status">Updating component settings…</p>';
   if (!state.yaml.trim()) {
     state.summary = null; state.selected = null;
     $('validationStatus').textContent = 'Empty YAML'; $('validationStatus').classList.add('invalid');
     $('overview').innerHTML = ''; $('messages').innerHTML = '';
     $('pipeline').innerHTML = '<div class="empty-state">Add recipe YAML to see its structure.</div>';
-    $('recipeTitle').textContent = state.name || 'Recipe'; $('recipeDescription').textContent = 'Add recipe YAML to begin.';
+    renderRecipeHeading();
     $('recipeStory').hidden = true;
     $('recipeGuide').hidden = true;
     $('builderSteps').innerHTML = '<p class="empty">Add recipe YAML to edit preprocessors.</p>';
@@ -356,7 +484,7 @@ async function parseCurrent() {
     $('messages').innerHTML = `<div class="message error-message">${escapeHtml(err.message)}</div>`;
     $('pipeline').innerHTML = '<div class="empty-state">Fix the YAML error to see the pipeline.</div>';
     $('overview').innerHTML = '';
-    $('recipeTitle').textContent = state.name || 'Recipe'; $('recipeDescription').textContent = 'Fix the YAML error to see the recipe.';
+    renderRecipeHeading();
     $('recipeStory').hidden = true;
     $('recipeGuide').hidden = true;
     $('builderSteps').innerHTML = '<p class="empty">Fix the YAML to edit preprocessors.</p>';
@@ -364,8 +492,7 @@ async function parseCurrent() {
 }
 function renderSummary() {
   const summary = state.summary; if (!summary) return;
-  $('recipeTitle').textContent = summary.title;
-  $('recipeDescription').textContent = summary.description || 'ESMValTool recipe';
+  renderRecipeHeading();
   renderRecipeStory();
   renderRecipeGuide();
   $('overview').innerHTML = [
@@ -397,6 +524,7 @@ function renderSummary() {
     row.append(remove);
   });
   $('pipeline').querySelectorAll('[data-create-kind]').forEach((button) => button.addEventListener('click', () => mountCreateForm(button.dataset.createKind)));
+  globalThis.StudioUX?.mountPipeline();
   $('messages').innerHTML = summary.messages.map((message) => `<div class="message error-message">${escapeHtml(message)}</div>`).join('');
   if (state.selected) selectItem(state.selected.kind, state.selected.id);
   else updateConnections();
@@ -517,6 +645,7 @@ function updateConnections() {
     element.classList.toggle('related', !!selected && active.has(itemKey) && itemKey !== key(selected.kind, selected.id));
     element.classList.toggle('dimmed', !!selected && !active.has(itemKey));
   }
+  globalThis.StudioUX?.filterConnections(active, selected);
   const width = pipeline.scrollWidth; const height = pipeline.scrollHeight;
   layer.setAttribute('viewBox', `0 0 ${width} ${height}`);
   layer.style.width = `${width}px`; layer.style.height = `${height}px`;
@@ -529,7 +658,7 @@ function updateConnections() {
   const paths = [];
   for (const [fromKey, toKey] of edges.values()) {
     const from = items.get(fromKey); const to = items.get(toKey);
-    if (!from || !to) continue;
+    if (!from || !to || from.closest('.pipeline-node')?.hidden || to.closest('.pipeline-node')?.hidden) continue;
     const a = point(from, 'right'); const b = point(to, 'left');
     const bend = Math.max(12, (b.x - a.x) * 0.45);
     paths.push(`<path d="M ${a.x} ${a.y} C ${a.x + bend} ${a.y}, ${b.x - bend} ${b.y}, ${b.x} ${b.y}"/>`);
@@ -558,6 +687,7 @@ async function deleteRecipeNode(kind, item, editor = null, allOccurrences = fals
     state.selected = kind === 'script' ? {kind: 'diagnostic', id: item.diagnostic} : null;
     if (kind === 'profile') { state.builderBrick = ''; state.builderEditing = false; }
     $('inspectorContent').innerHTML = '<div class="empty-state small">Select a component or use + to add one.</div>';
+    globalThis.StudioUX?.forgetNode(kind, item.id, editor, allOccurrences);
     applyEdit(result);
     toast(`${label[0].toUpperCase() + label.slice(1)} deleted from recipe.`);
   } catch (err) { toast(err.message, true); }
@@ -577,6 +707,8 @@ function nodeSelection(kind, summary, path) {
   return {kind, id: kind === 'variable' ? `${path[1]}/${path[3]}` : path[path.length - 1]};
 }
 async function loadNodeEditor(kind, item, editor) {
+  delete editor.dataset.draftKey;
+  const source = state.yaml;
   const path = nodePath(kind, item, editor);
   const textarea = editor.querySelector('#nodeDefinition');
   const saveFields = editor.querySelector('#saveNodeFields');
@@ -586,17 +718,20 @@ async function loadNodeEditor(kind, item, editor) {
   editor.querySelector('#nodeFields').innerHTML = '<p class="hint">Loading settings…</p>';
   status.textContent = 'Loading definition…';
   try {
-    const result = await post('/node/read', {yaml: state.yaml, kind, path});
-    if (!editor.isConnected || state.selected?.kind !== kind || state.selected?.id !== item.id
+    const result = await post('/node/read', {yaml: source, kind, path});
+    if (state.yaml !== source || !editor.isConnected || state.selected?.kind !== kind || state.selected?.id !== item.id
         || JSON.stringify(nodePath(kind, item, editor)) !== JSON.stringify(path)) return;
     textarea.value = result.definition; textarea.disabled = false; saveFields.disabled = false; saveYaml.disabled = false;
     if (editor.querySelector('#nodeName')) editor.querySelector('#nodeName').value = result.name;
     const settings = result.settings && typeof result.settings === 'object' && !Array.isArray(result.settings) ? result.settings : {};
-    const scalarFields = Object.entries(settings).filter(([key, value]) => key !== 'preprocessor' && (value === null || typeof value !== 'object'));
+    const scalarFields = Object.entries(settings).filter(([, value]) => value === null || typeof value !== 'object');
+    if (kind === 'variable' && !('preprocessor' in settings)) scalarFields.push(['preprocessor', 'default']);
     const nestedFields = Object.entries(settings).filter(([, value]) => value !== null && typeof value === 'object').map(([key]) => key);
     editor.querySelector('#nodeFields').innerHTML = scalarFields.map(([key, value]) => {
       const raw = value === null ? 'null' : String(value);
-      const control = raw.includes('\n') || raw.length > 90
+      const control = kind === 'variable' && key === 'preprocessor'
+        ? `<select id="variableProfile" data-field="preprocessor">${[...new Set(['default', raw, ...state.summary.graph.profiles.map(profile => profile.id)])].map(name => `<option value="${escapeHtml(name)}" ${name === raw ? 'selected' : ''}>${escapeHtml(name)}</option>`).join('')}</select>`
+        : raw.includes('\n') || raw.length > 90
         ? `<textarea data-field="${escapeHtml(key)}" rows="3">${escapeHtml(raw)}</textarea>`
         : `<input data-field="${escapeHtml(key)}" value="${escapeHtml(raw)}">`;
       return `<div class="node-field-row"><label class="field">${escapeHtml(key)}${control}</label><button class="node-remove" data-remove-field="${escapeHtml(key)}" type="button" title="Remove ${escapeHtml(key)}" aria-label="Remove ${escapeHtml(key)}">×</button></div>`;
@@ -610,6 +745,7 @@ async function loadNodeEditor(kind, item, editor) {
       button.setAttribute('aria-label', `${row.classList.contains('removed') ? 'Restore' : 'Remove'} ${button.dataset.removeField}`);
     }));
     status.textContent = '';
+    globalThis.StudioUX?.editorReady(kind, item, editor);
   } catch (err) { if (editor.isConnected) status.textContent = err.message; }
 }
 function mountNodeEditor(kind, item) {
@@ -625,7 +761,7 @@ function mountNodeEditor(kind, item) {
   const profileBuilder = kind === 'profile' ? '<button id="editorBuilder" class="button subtle small-button">Edit steps in builder →</button>' : '';
   const variableHint = kind === 'variable' ? '<p class="hint">If scripts use this group name, update those references after renaming it.</p>' : '';
   const anchor = kind === 'diagnostic' ? $('diagnosticVariables') : $('inspectorContent').querySelector('.inspector-title');
-  anchor.insertAdjacentHTML('afterend', `<div id="nodeEditor" class="inspector-section node-editor"><div class="eyebrow">EDIT ${label.toUpperCase()}</div>${profileBuilder}${choices}${name}${variableHint}<div id="nodeFields"></div><details class="node-advanced"><summary>Advanced YAML</summary><p class="hint">Edit nested settings or the complete definition here.</p><label class="field">Definition (YAML)<textarea id="nodeDefinition" rows="10" spellcheck="false" aria-label="${label} YAML definition"></textarea></label><button id="saveNodeYaml" class="button subtle small-button">Save YAML definition</button></details><div class="node-editor-actions"><button id="saveNodeFields" class="button primary small-button">Save ${label.toLowerCase()}</button><button id="resetNode" class="button ghost small-button">Reset</button></div><details class="node-add"><summary>Add setting</summary><label class="field">Name<input id="newNodeField" placeholder="e.g. start_year"></label><label class="field">Value<input id="newNodeValue" placeholder="e.g. 2000"></label></details><p id="nodeEditStatus" class="hint" role="status"></p></div>`);
+  anchor.insertAdjacentHTML('afterend', `<div id="nodeEditor" class="inspector-section node-editor"><div class="eyebrow">EDIT ${label.toUpperCase()}</div>${profileBuilder}${choices}${name}${variableHint}<div id="nodeFields"></div><details class="node-advanced"><summary>Advanced YAML</summary><p class="hint">Edit nested settings or the complete definition here.</p><label class="field">Definition (YAML)<textarea id="nodeDefinition" rows="10" spellcheck="false" aria-label="${label} YAML definition"></textarea></label><button id="saveNodeYaml" class="button subtle small-button">Apply YAML to recipe</button></details><div class="node-editor-actions"><button id="saveNodeFields" class="button primary small-button">Apply to recipe</button><button id="resetNode" class="button ghost small-button">Reset</button></div><details class="node-add"><summary>Add setting</summary><label class="field">Name<input id="newNodeField" placeholder="e.g. start_year"></label><label class="field">Value<input id="newNodeValue" placeholder="e.g. 2000"></label></details><p id="nodeEditStatus" class="hint" role="status"></p></div>`);
   const editor = $('nodeEditor');
   const deletion = document.createElement('div'); deletion.className = 'node-delete-actions';
   deletion.innerHTML = `<button id="deleteNode" type="button" class="button danger small-button">${deleteIcon} Delete ${kind === 'dataset' && occurrences.length > 1 ? 'selected definition' : label.toLowerCase()}</button>${occurrences.length > 1 ? '<button id="deleteDatasetGroup" type="button" class="button danger small-button">Delete all definitions</button>' : ''}`;
@@ -634,16 +770,20 @@ function mountNodeEditor(kind, item) {
   deletion.querySelector('#deleteDatasetGroup')?.addEventListener('click', (event) => deleteRecipeNode(kind, item, editor, true, event.currentTarget));
   editor.querySelector('#editorBuilder')?.addEventListener('click', () => { state.builderProfile = item.id; state.builderBrick = ''; setTab('builder'); });
   editor.querySelector('#nodeOccurrence')?.addEventListener('change', () => loadNodeEditor(kind, item, editor));
-  editor.querySelector('#resetNode').addEventListener('click', () => loadNodeEditor(kind, item, editor));
+  editor.querySelector('#resetNode').addEventListener('click', () => { globalThis.StudioUX?.discardEditor(editor); loadNodeEditor(kind, item, editor); });
   const save = async (endpoint, payload, button) => {
-    button.disabled = true;
+    if (editor._draftConflict) { toast('Reset this component after copying its preserved edits before applying changes.', true); return; }
+    button.disabled = true; editor.inert = true;
+    const source = state.yaml;
     try {
-      const result = await post(endpoint, {yaml: state.yaml, kind, path: nodePath(kind, item, editor),
+      const result = await post(endpoint, {yaml: source, kind, path: nodePath(kind, item, editor),
         name: editor.querySelector('#nodeName')?.value, ...payload});
+      if (state.yaml !== source) throw new Error('The recipe changed during this edit. Your pending changes are kept; apply them again.');
+      globalThis.StudioUX?.discardEditor(editor);
       state.selected = nodeSelection(kind, result.summary, result.path);
       applyEdit(result); toast(`${label} updated in recipe.`);
     } catch (err) { editor.querySelector('#nodeEditStatus').textContent = err.message; toast(err.message, true); }
-    finally { if (button.isConnected) button.disabled = false; }
+    finally { editor.inert = false; if (button.isConnected) button.disabled = false; }
   };
   editor.querySelector('#saveNodeFields').addEventListener('click', () => {
     const removed = [...editor.querySelectorAll('.node-field-row.removed [data-remove-field]')].map((button) => button.dataset.removeField);
@@ -675,12 +815,18 @@ function mountCreateForm(kind) {
     : kind === 'variable' ? `<label class="field">Diagnostic<select id="createDiagnostic">${diagnosticOptions}</select></label><label class="field">Climate variable <span class="optional">short_name</span><input id="createShortName" placeholder="e.g. tas (defaults to group name)"></label><label class="field">Preprocessor<select id="createProfile"><option value="default">Default</option>${profiles.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.label)}</option>`).join('')}</select></label><p class="hint">The group name is the YAML key. Set short_name when the group name differs from the climate variable.</p>${diagnostics.length ? '' : '<button id="createPrerequisite" class="button subtle small-button" type="button">Add a diagnostic first →</button>'}`
     : kind === 'diagnostic' ? `<p class="hint">A diagnostic holds variables and scripts. You can add variables after creating it.</p><label class="field">Script name <span class="optional">optional</span><input id="createScriptName" placeholder="e.g. plot"></label><label class="field">Script path <span class="optional">optional</span><input id="createScriptPath" placeholder="e.g. examples/diagnostic.py"></label>`
     : '<p class="hint">Create a named profile, then add documented ESMValCore bricks in the preprocessor builder.</p>';
-  $('inspectorContent').innerHTML = `<div class="inspector-title"><span class="inspector-icon">+</span><h3>Add ${label.toLowerCase()}</h3><p>New recipe component</p></div><form id="createNodeForm" class="node-editor create-node-form"><div class="eyebrow">${label.toUpperCase()}</div>${name}${details}<div class="node-editor-actions"><button id="saveNewNode" class="button primary small-button" type="submit">Add ${label.toLowerCase()}</button><button id="cancelNewNode" class="button ghost small-button" type="button">Cancel</button></div><p id="createStatus" class="hint" role="status"></p></form>`;
+  $('inspectorContent').innerHTML = `<div class="inspector-title"><span class="inspector-icon">+</span><h3>Add ${label.toLowerCase()}</h3><p>New recipe component</p></div><form id="createNodeForm" class="node-editor create-node-form"><div class="eyebrow">${label.toUpperCase()}</div>${kind === 'dataset' ? `${datasetSourceMarkup()}<fieldset class="dataset-manual">${name}${details}</fieldset><div class="dataset-native" hidden></div>` : name + details}<div class="node-editor-actions"><button id="saveNewNode" class="button primary small-button" type="submit">Add ${label.toLowerCase()}</button><button id="cancelNewNode" class="button ghost small-button" type="button">Cancel</button></div><p id="createStatus" class="hint" role="status"></p></form>`;
   const form = $('createNodeForm');
   if (kind === 'dataset') attachEsgfSearch(form, {dataset: '#createName', project: '#createProject', exp: '#createExp', ensemble: '#createEnsemble', grid: '#createGrid', mip: '#createMip'});
+  let nativePicker = null;
   const value = (id) => form.querySelector('#' + id)?.value.trim() || '';
   const updateTargets = () => {
     if (kind !== 'dataset') return;
+    if (nativePicker?.active) {
+      form.querySelector('#saveNewNode').disabled = !nativePicker.ready;
+      form.querySelector('#createStatus').textContent = '';
+      return;
+    }
     const scope = value('createScope');
     form.querySelector('#createTarget').hidden = scope === 'recipe';
     form.querySelector('#createDiagnosticField').hidden = scope === 'recipe';
@@ -700,6 +846,7 @@ function mountCreateForm(kind) {
     form.querySelector('#createStatus').textContent = 'Add a diagnostic first.';
     form.querySelector('#createPrerequisite').addEventListener('click', () => mountCreateForm('diagnostic'));
   }
+  if (kind === 'dataset') nativePicker = attachNativeInputPicker(form, {target: true, preferredVariable: selectedVariable?.id || '', onChange: updateTargets});
   updateTargets();
   form.querySelector('#cancelNewNode').addEventListener('click', () => { $('inspectorContent').innerHTML = '<div class="empty-state small">Select a component or use + to add one.</div>'; });
   form.addEventListener('submit', async (event) => {
@@ -712,7 +859,23 @@ function mountCreateForm(kind) {
       short_name: value('createShortName'), profile: value('createProfile') || 'default',
       script_name: value('createScriptName'), script_path: value('createScriptPath')};
     try {
-      const result = await post('/node/create', payload);
+      let result;
+      if (nativePicker?.active) {
+        const {entry, settings: runSettings, target} = nativePicker.selection();
+        const variable = state.summary.graph.variables.find(item => item.id === target);
+        if (!variable) throw new Error('Select a recipe variable for this input.');
+        const original = state.yaml;
+        result = await post('/native/attach', {settings: runSettings, yaml: original,
+          diagnostic: variable.diagnostic, variable: variable.name, manifest: entry.manifest,
+          source: entry.source, index: entry.index, facets: entry.facets});
+        if (!form.isConnected) return;
+        if (state.yaml !== original) throw new Error('The recipe changed. Select the variable again before adding this input.');
+        if (dataConnectionKey(runSettings) !== dataConnectionKey(settings())) throw new Error('Data settings changed. Inspect the inputs again.');
+        const current = nativePicker.selection();
+        if (current.target !== target || current.entry.index !== entry.index || current.entry.manifest !== entry.manifest || current.entry.source !== entry.source) {
+          throw new Error('The selected native input changed. Add the current selection again.');
+        }
+      } else result = await post('/node/create', payload);
       state.selected = nodeSelection(kind, result.summary, result.path);
       applyEdit(result);
       toast(`${label} added to recipe.`);
@@ -790,12 +953,7 @@ function selectItem(kind, id) {
     return;
   }
   if (kind === 'variable') {
-    const options = [...new Set(['default', ...state.summary.graph.profiles.map((profile) => profile.id)])];
-    $('inspectorContent').innerHTML = `<div class="inspector-title"><span class="inspector-icon">◌</span><h3>${escapeHtml(variableName(item))}</h3><p>${escapeHtml(variableGroup(item) ? `${variableGroup(item)} · Diagnostic ${item.diagnostic}` : `Variable · Diagnostic ${item.diagnostic}`)}</p></div><div class="inspector-section"><div class="eyebrow">PREPROCESSOR</div><label class="field">Profile<select id="variableProfile">${options.map((name) => `<option value="${escapeHtml(name)}" ${name === item.profile ? 'selected' : ''}>${escapeHtml(name)}</option>`).join('')}</select></label><p class="hint">This variable uses the selected profile before its diagnostic scripts run.</p><button id="saveVariableProfile" class="button primary small-button">Apply profile</button></div>`;
-    $('saveVariableProfile').addEventListener('click', async () => {
-      try { const result = await post('/variable/preprocessor', {yaml: state.yaml, diagnostic: item.diagnostic, variable: item.name, profile: $('variableProfile').value}); applyEdit(result); toast('Variable preprocessor updated.'); }
-      catch (err) { toast(err.message, true); }
-    });
+    $('inspectorContent').innerHTML = `<div class="inspector-title"><span class="inspector-icon">◌</span><h3>${escapeHtml(variableName(item))}</h3><p>${escapeHtml(variableGroup(item) ? `${variableGroup(item)} · Diagnostic ${item.diagnostic}` : `Variable · Diagnostic ${item.diagnostic}`)}</p></div>`;
     mountNodeEditor(kind, item);
     return;
   }
@@ -827,6 +985,7 @@ function selectItem(kind, id) {
   mountNodeEditor(kind, item);
 }
 function applyEdit(result) {
+  globalThis.StudioUX?.recordEdit(state.yaml);
   state.yaml = result.yaml; state.summary = result.summary; state.dirty = true;
   persistDraft();
   $('yamlEditor').value = result.yaml; $('dirtyMark').hidden = false; renderSummary(); updateYamlFeedback(result.summary);
@@ -902,32 +1061,59 @@ async function loadCatalogue() {
   catch (err) { $('brickDetails').innerHTML = `<p class="empty">${escapeHtml(err.message)}</p>`; }
 }
 async function loadLibrary() {
+  $('recipeGallery').setAttribute('aria-busy', 'true');
+  clearGalleryFigures();
+  $('recipeCards').innerHTML = libraryLoadingMarkup;
+  $('gallerySummary').textContent = '';
   try {
     const result = await api('/recipes'); state.library = result.recipes;
     $('libraryStatus').textContent = result.root ? 'Local ESMValTool collection' : 'Set ESMVAL_GUI_RECIPE_ROOT to show recipes';
     renderRealmFilter();
     renderLibrary();
-    const initial = result.recipes.find((x) => x.path === 'examples/recipe_python.yml') || result.recipes[0];
-    if (initial && !state.yaml && (!state.view || state.view === 'editor')) await openLibraryRecipe(initial.path, true);
-  } catch (err) { $('recipeList').innerHTML = `<p class="empty">${escapeHtml(err.message)}</p>`; }
+  } catch (err) {
+    $('recipeList').innerHTML = `<p class="empty">${escapeHtml(err.message)}</p>`;
+    $('gallerySummary').textContent = 'The recipe library could not be loaded.';
+    $('recipeCards').innerHTML = `<div class="gallery-empty"><h2>Unable to load recipes</h2><p>${escapeHtml(err.message)}</p><button id="retryLibrary" class="button subtle" type="button">Try again</button></div>`;
+    $('retryLibrary').addEventListener('click', () => {
+      $('retryLibrary').disabled = true;
+      $('gallerySummary').textContent = 'Loading recipes…';
+      loadLibrary();
+    });
+  } finally { $('recipeGallery').setAttribute('aria-busy', 'false'); }
+}
+function uniqueLibraryRecipes(items) {
+  // Group only identical source files, never recipes with a shared title/figure.
+  // Prefer the shortest library path; filtering first still exposes other copies.
+  const recipes = new Map();
+  for (const item of items) {
+    const key = item.content_sha256 ? `content:${item.content_sha256}` : `path:${item.path}`;
+    const previous = recipes.get(key);
+    if (!previous || item.path.split('/').length < previous.path.split('/').length
+        || (item.path.split('/').length === previous.path.split('/').length && item.path.localeCompare(previous.path) < 0)) {
+      recipes.set(key, item);
+    }
+  }
+  return [...recipes.values()];
 }
 function renderRealmFilter() {
   const counts = new Map(); let unspecified = 0;
-  for (const item of state.library || []) {
+  const recipes = uniqueLibraryRecipes(state.library || []);
+  for (const item of recipes) {
     if (!item.realms?.length) unspecified++;
     for (const realm of item.realms || []) counts.set(realm, (counts.get(realm) || 0) + 1);
   }
   const options = [...counts].sort(([a], [b]) => realmLabel(a).localeCompare(realmLabel(b)));
-  $('realmFilter').innerHTML = `<option value="">All realms (${state.library.length})</option>${options.map(([realm, count]) => `<option value="${escapeHtml(realm)}">${escapeHtml(realmLabel(realm))} (${count})</option>`).join('')}<option value="__unspecified__">Realm unspecified (${unspecified})</option>`;
+  $('realmFilter').innerHTML = `<option value="">All realms (${recipes.length})</option>${options.map(([realm, count]) => `<option value="${escapeHtml(realm)}">${escapeHtml(realmLabel(realm))} (${count})</option>`).join('')}<option value="__unspecified__">Realm unspecified (${unspecified})</option>`;
 }
 function libraryFacetOptions(facet) {
   const counts = new Map();
-  for (const item of state.library || []) {
+  const recipes = uniqueLibraryRecipes(state.library || []);
+  for (const item of recipes) {
     for (const value of new Set(item[facet] || [])) counts.set(value, (counts.get(value) || 0) + 1);
   }
   const options = [...counts].map(([value, count]) => ({value, count}));
   if (facet === 'projects') {
-    const count = (state.library || []).filter((item) => (item.projects || []).some((project) => observationProjects.has(project.toLowerCase()))).length;
+    const count = recipes.filter((item) => (item.projects || []).some((project) => observationProjects.has(project.toLowerCase()))).length;
     if (count) options.push({value: '__observations__', label: 'All observations', count});
   }
   return options;
@@ -985,38 +1171,240 @@ function renderActiveLibraryFilters() {
   $('clearLibraryFilters').hidden = !(chips.length || $('recipeSearch').value.trim());
 }
 function renderLibrary() {
+  if (!state.library) return;
   const query = $('recipeSearch').value.toLowerCase().trim();
   const realm = $('realmFilter').value;
-  const matching = (state.library || []).filter((item) => item.path.toLowerCase().includes(query)
+  const matching = uniqueLibraryRecipes((state.library || []).filter((item) => `${item.path} ${item.title || ''}`.toLowerCase().includes(query)
     && (!realm || (realm === '__unspecified__' ? !item.realms?.length : item.realms?.includes(realm)))
-    && Object.keys(libraryFilters).every((facet) => matchesLibraryFilter(item, facet)));
+    && Object.keys(libraryFilters).every((facet) => matchesLibraryFilter(item, facet))));
   $('recipeCount').textContent = matching.length;
   $('recipeList').innerHTML = matching.map((item) => `<button class="recipe-entry ${state.name === item.path ? 'active' : ''}" data-path="${escapeHtml(item.path)}"><span class="recipe-entry-name">${escapeHtml(item.name.replace(/^recipe_/, '').replace(/\.yml$/, '').replaceAll('_', ' '))}</span><span class="recipe-entry-group" title="${escapeHtml(item.group)}">${escapeHtml(item.group === '.' ? 'Root' : item.group)}</span><span class="recipe-entry-realm">${escapeHtml(item.realms?.length ? item.realms.map(realmLabel).join(' · ') : 'Realm unspecified')}</span></button>`).join('') || '<p class="empty">No recipes match these filters.</p>';
   $('recipeList').querySelectorAll('.recipe-entry').forEach((button) => button.addEventListener('click', () => openLibraryRecipe(button.dataset.path)));
   for (const facet of Object.keys(libraryFilters)) renderLibraryFacetOptions(facet);
   renderActiveLibraryFilters();
+  if (state.view === 'gallery') renderRecipeGallery(matching);
+}
+
+function clearGalleryFigures(owner = state) {
+  owner.galleryObserver?.disconnect();
+  owner.galleryController?.abort();
+  for (const url of owner.galleryUrls || []) URL.revokeObjectURL(url);
+  owner.galleryUrls = new Set();
+}
+function recipeCardMarkup(item) {
+  const name = item.name || item.path.split('/').pop();
+  const title = item.title || name.replace(/^recipe_/, '').replace(/\.ya?ml$/, '').replaceAll('_', ' ');
+  const figure = item.figure;
+  return `<button class="recipe-card" type="button" data-path="${escapeHtml(item.path)}" aria-label="Open recipe: ${escapeHtml(title)} (${escapeHtml(item.path)})">
+    <span class="recipe-card-figure"><span class="recipe-card-placeholder"><span aria-hidden="true">▧</span><span>${figure ? 'Loading figure…' : 'No example figure'}</span></span>${figure ? `<img data-figure="${escapeHtml(figure.url || '')}" data-figure-job="${escapeHtml(figure.jobId || '')}" data-figure-block="${escapeHtml(figure.blockId || '')}" data-figure-path="${escapeHtml(figure.recipePath || '')}" alt="${escapeHtml(figure.caption || `Example output for ${title}`)}" decoding="async" hidden><span class="example-label">${escapeHtml(figure.jobId ? 'Run output' : figure.blockId ? 'Latest run output' : 'Documentation example')}</span>` : ''}</span>
+    <span class="recipe-card-body"><span class="recipe-card-title">${escapeHtml(title)}</span><span class="recipe-card-meta">${escapeHtml(item.realms?.map(realmLabel).join(' · ') || 'ESMValTool recipe')}</span><span class="recipe-card-purpose">${escapeHtml(item.description?.trim() || `Analysis: ${title}`)}</span>${item.variables?.length ? `<span class="recipe-card-variables">${escapeHtml(item.variables.slice(0, 6).join(' · ') + (item.variables.length > 6 ? ` +${item.variables.length - 6}` : ''))}</span>` : ''}<span class="recipe-card-footer"><span title="${escapeHtml(item.path)}">${escapeHtml(name)}</span><span aria-hidden="true">↗</span></span></span>
+  </button>`;
+}
+function renderRecipeGallery(items) {
+  items = globalThis.StudioUX?.filterGallery(items) || items;
+  clearGalleryFigures();
+  const total = uniqueLibraryRecipes(state.library).length;
+  $('gallerySummary').textContent = `${items.length} ${items.length === 1 ? 'recipe' : 'recipes'}${items.length !== total ? ` of ${total}` : ''} · Select a card to open its recipe`;
+  $('resumeRecipe').hidden = !state.yaml;
+  const sorted = state.recipeCollection === 'recent' ? items : [...items].sort((a, b) => Number(Boolean(b.figure)) - Number(Boolean(a.figure)) || (a.title || a.name).localeCompare(b.title || b.name));
+  $('recipeCards').innerHTML = sorted.map(recipeCardMarkup).join('') || `<div class="gallery-empty"><h2>${total ? 'No matching recipes' : 'Your recipe library is empty'}</h2><p>${total ? 'Try another search or clear the filters to explore the collection.' : 'Open a YAML file or create a new recipe to get started. Set ESMVAL_GUI_RECIPE_ROOT on the server to browse a local ESMValTool collection.'}</p></div>`;
+  $('recipeCards').querySelectorAll('[data-path]').forEach((button) => button.addEventListener('click', async () => {
+    if (await openLibraryRecipe(button.dataset.path)) $('recipeTitle').focus();
+  }));
+  globalThis.StudioUX?.decorateGallery(items);
+  observeGalleryFigures($('recipeCards'), $('recipeGallery'));
+}
+function observeGalleryFigures(container, root, owner = state) {
+  // Fetch only nearby figures, with the same authentication as the recipe API.
+  clearGalleryFigures(owner);
+  const controller = new AbortController();
+  owner.galleryController = controller;
+  const queue = [];
+  let active = 0;
+  const pump = () => {
+    while (active < 4 && queue.length && !controller.signal.aborted) {
+      const image = queue.shift();
+      active++;
+      loadGalleryFigure(image, controller.signal, owner).finally(() => { active--; pump(); });
+    }
+  };
+  owner.galleryObserver = new IntersectionObserver((entries, observer) => {
+    for (const entry of entries) if (entry.isIntersecting) {
+      observer.unobserve(entry.target);
+      queue.push(entry.target.querySelector('img'));
+    }
+    pump();
+  }, {root, rootMargin: '250px'});
+  container.querySelectorAll('img[data-figure]').forEach((image) => owner.galleryObserver.observe(image.parentElement));
+}
+async function galleryFigureSource(image, signal) {
+  const fallback = image.dataset.figure;
+  let jobId = image.dataset.figureJob;
+  const blockId = image.dataset.figureBlock;
+  try {
+    if (blockId) {
+      if (!/^[a-f0-9]{12}$/.test(blockId)) throw Error('Invalid evaluation');
+      const history = await api(`/evaluation-blocks/${blockId}/recipe-history?${new URLSearchParams({recipe_path: image.dataset.figurePath})}`, {signal});
+      jobId = history.runs.find(run => run.job)?.job.id;
+    }
+    if (jobId) {
+      if (!/^[a-f0-9]{12}$/.test(jobId)) throw Error('Invalid job');
+      const outputs = await api(`/jobs/${jobId}/outputs`, {signal});
+      const previewable = outputs.files.filter(file => file.size <= 25 * 1024 * 1024);
+      const figure = previewable.find(file => file.kind === 'image') || previewable.find(file => file.kind === 'pdf');
+      if (figure) return {path: `/api/jobs/${jobId}/output?${new URLSearchParams({path: figure.path})}`,
+        label: blockId ? 'Latest run output' : 'Run output', caption: figure.path};
+    }
+  } catch (error) {
+    if (signal.aborted || !fallback) throw error;
+  }
+  if (fallback?.startsWith('/api/docs-figure/')) return {path: fallback, label: 'Documentation example', caption: image.alt};
+  throw Error('No output figure yet');
+}
+async function loadGalleryFigure(image, signal, owner = state) {
+  const placeholder = image.previousElementSibling;
+  let url;
+  try {
+    const {path, label, caption} = await galleryFigureSource(image, signal);
+    const response = await fetch(appUrl(path), {headers: requestHeaders(), signal});
+    if (response.status === 401) { showAuth('The token is no longer valid. Enter the token from the server terminal.'); }
+    if (!response.ok) throw new Error('Figure unavailable');
+    const blob = await response.blob();
+    if (signal.aborted) return;
+    url = URL.createObjectURL(blob);
+    owner.galleryUrls.add(url);
+    image.src = url;
+    await image.decode();
+    if (signal.aborted || !image.isConnected) return;
+    image.alt = caption;
+    image.nextElementSibling.textContent = label;
+    image.hidden = false;
+    placeholder.hidden = true;
+  } catch (error) {
+    if (url) { URL.revokeObjectURL(url); owner.galleryUrls.delete(url); }
+    if (!signal.aborted && image.isConnected) {
+      placeholder.lastElementChild.textContent = error.message === 'No output figure yet' ? error.message : 'Figure unavailable';
+      image.nextElementSibling.hidden = true;
+    }
+  }
 }
 async function openLibraryRecipe(path, background = false) {
-  if (state.libraryPath === path && state.yaml) return true;
+  const tab = state.runAccess ? 'results' : 'pipeline';
+  if (state.libraryPath === path && state.yaml && !state.evaluationRecipe) { setTab(tab, 'editor'); return true; }
   if (!canReplaceRecipe()) return;
   const current = state.yaml;
   const request = (state.libraryRequest = (state.libraryRequest || 0) + 1);
+  state.openingRequest = request;
+  $('recipeLoading').hidden = false;
+  $('recipeWorkspace').setAttribute('aria-busy', 'true');
   try {
     const result = await api('/recipes/' + path.split('/').map(encodeURIComponent).join('/'));
     if (background && state.view && state.view !== 'editor') return;
     if (request !== state.libraryRequest || (state.yaml !== current && !canReplaceRecipe())) return;
-    setRecipe(result.yaml, path, false, result.library_info, false, path); renderLibrary(); return true;
+    setRecipe(result.yaml, path, false, result.library_info, false, path, {}, tab); renderLibrary(); return true;
   }
   catch (err) { toast(err.message, true); }
+  finally {
+    if (state.openingRequest === request) {
+      state.openingRequest = null;
+      $('recipeLoading').hidden = true;
+      $('recipeWorkspace').removeAttribute('aria-busy');
+    }
+  }
 }
 function settings() {
-  const ids = ['host','username','project','queue','walltime','ncpus','memory_gb','jobfs_gb','storage','work_dir','esmvaltool_command','setup_command','analysis3_module','config_dir','config_file'];
+  const ids = ['host','username','project','queue','walltime','ncpus','memory_gb','jobfs_gb','storage','work_dir','esmvaltool_command','setup_command','analysis3_module','config_dir','config_file','moppy_source'];
   const value = Object.fromEntries(ids.map((id) => [id, $(id).value.trim()]));
   ['ncpus','memory_gb','jobfs_gb'].forEach((id) => value[id] = Number(value[id]));
-  localStorage.setItem(settingsKey, JSON.stringify(value));
+  // Recipe estimates are per-run values, not the user's global fallback defaults.
+  const block = state.runBatch?.evaluationBlock;
+  localStorage.setItem(settingsKey, JSON.stringify({...value, ...(state.resourceBase || {}),
+    ...(block ? {work_dir: state.runBatch.originalWorkDir} : {})}));
   renderStudioSettings();
+  return block ? {...value, work_dir: block.output_dir, output_visibility: block.visibility, output_group: block.shared_group} : value;
+}
+const resourceFields = ['ncpus', 'memory_gb', 'jobfs_gb', 'walltime', 'storage'];
+let resourceRequest = 0;
+function resourceProfile(path) {
+  // Only library identity is trusted. A local file with the same basename can
+  // contain an entirely different workload.
+  return path ? state.resourceCatalogue?.profiles?.[path] : null;
+}
+function mergeStorage(...values) {
+  return [...new Set(values.flatMap(value => (value || '').split('+')).filter(Boolean))].sort().join('+');
+}
+function resourceDescription(profile) {
+  if (!profile) return 'No matching run history. Review the fallback resources before submitting.';
+  const used = profile.used;
+  return `${profile.status === 'success' ? 'Completed run' : 'Unsuccessful run'} · ${profile.date || 'date unknown'} · measured ${used.memory_gb ?? '?'} GB memory, ${used.walltime_seconds ?? '?'} seconds, ${used.jobfs_gb ?? '?'} GB jobfs. ${profile.warnings.join(' ')} CPU count retains the historical allocation; it is not an optimized minimum. Historical max_parallel_tasks: ${profile.max_parallel_tasks ?? 'unknown'}.`;
+}
+function batchItemSettings(item, base = settings()) {
+  let value = {...base};
+  if ($('useResourceHistory').checked) {
+    const profile = resourceProfile(item.path);
+    if (profile) {
+      value = {...value, ...profile.suggested};
+      value.storage = mergeStorage(base.storage, profile.storage.join('+'));
+      for (const key of state.resourceEdited || []) value[key] = base[key];
+    }
+  }
+  if (item.detectedStorage) value.storage = mergeStorage(value.storage, item.detectedStorage);
   return value;
 }
+function resourceSummary(value) {
+  return `${value.ncpus} CPUs · ${value.memory_gb} GB memory · ${value.jobfs_gb} GB jobfs · ${value.walltime} · storage: ${value.storage || 'not yet detected'}`;
+}
+async function prepareResourceDefaults() {
+  const request = ++resourceRequest;
+  if (state.resourceBase) for (const key of resourceFields) $(key).value = state.resourceBase[key];
+  const base = settings();
+  state.resourceBase = Object.fromEntries(resourceFields.map(key => [key, base[key]]));
+  state.resourceEdited = new Set();
+  $('useResourceHistory').checked = true;
+  $('resourceHistoryStatus').textContent = 'Loading recipe run history…';
+  $('resourceHistoryDetails').replaceChildren();
+  state.resourcesLoading = true;
+  $('submitButton').disabled = true;
+  try {
+    if (!state.resourceCatalogue) state.resourceCatalogue = await api('/remote/resource-profiles');
+    if (request !== resourceRequest) return;
+    applyResourceDefaults();
+  } catch (error) {
+    if (request === resourceRequest) $('resourceHistoryStatus').textContent = `Run history unavailable: ${error.message}. Review resources manually.`;
+  } finally {
+    if (request === resourceRequest) { state.resourcesLoading = false; $('submitButton').disabled = false; }
+  }
+}
+function applyResourceDefaults() {
+  const enabled = $('useResourceHistory').checked;
+  const items = state.runBatch?.items || [{path: state.libraryPath}];
+  const matched = items.filter(item => resourceProfile(item.path));
+  if (!state.runBatch) {
+    const profile = enabled ? resourceProfile(state.libraryPath) : null;
+    const value = {...state.resourceBase, ...(profile?.suggested || {})};
+    value.storage = mergeStorage(value.storage, profile?.storage.join('+'));
+    for (const key of resourceFields) if (!state.resourceEdited.has(key)) $(key).value = value[key];
+  }
+  $('resourceHistoryStatus').textContent = enabled
+    ? `${matched.length} of ${items.length} recipes have run history. ${state.runBatch ? 'Each job uses its own estimate; editing a resource below overrides that field for every job.' : 'Estimates are editable below.'} Review after changing datasets, years, parallelism or software. Preflight adds storage from your Gadi data configuration.`
+    : 'Using the resource fields below for every job. Preflight adds storage from your Gadi data configuration.';
+  if (!state.runBatch) $('resourceHistoryStatus').textContent += ' ' + resourceDescription(resourceProfile(state.libraryPath));
+  $('resourceHistoryDetails').replaceChildren();
+  const policy = document.createElement('p');
+  policy.textContent = `${state.resourceCatalogue?.source || ''}. ${state.resourceCatalogue?.policy || ''} Log storage paths are incomplete and may include attempted inputs.`;
+  $('resourceHistoryDetails').append(policy);
+  for (const item of items) {
+    const p = document.createElement('p');
+    p.textContent = `${item.path || 'Custom recipe'}: ${resourceDescription(resourceProfile(item.path))}`;
+    $('resourceHistoryDetails').append(p);
+  }
+  clearRunReview();
+  if (state.runBatch) renderBatch();
+}
+$('useResourceHistory').addEventListener('change', () => {
+  state.resourceEdited = new Set();
+  applyResourceDefaults();
+});
 function renderStudioSettings() {
   const project = $('project').value.trim();
   $('studioProjectLabel').textContent = project ? `Project: ${project}` : '';
@@ -1025,9 +1413,11 @@ function openStudioSettings() {
   if (state.batchBusy) return;
   state.settingsReturnFocus = document.activeElement;
   $('defaultComputeProject').value = $('project').value.trim();
+  for (const [id, key] of Object.entries(dataSettingsFields)) $(id).value = $(key).value;
   $('settingsError').hidden = true;
   document.querySelector('.shell').inert = true;
   $('runModal').inert = true;
+  $('newRecipeModal').inert = $('remoteRecipeModal').inert = true;
   $('settingsModal').hidden = false;
   $('defaultComputeProject').focus();
 }
@@ -1035,6 +1425,7 @@ function closeStudioSettings() {
   $('settingsModal').hidden = true;
   document.querySelector('.shell').inert = !$('authGate').hidden;
   $('runModal').inert = false;
+  $('newRecipeModal').inert = $('remoteRecipeModal').inert = false;
   state.settingsReturnFocus?.focus();
 }
 $('studioSettingsButton').addEventListener('click', openStudioSettings);
@@ -1044,7 +1435,7 @@ $('settingsModal').addEventListener('click', (event) => { if (event.target === $
 $('settingsModal').addEventListener('keydown', (event) => {
   if (event.key === 'Escape') { event.stopPropagation(); closeStudioSettings(); }
   if (event.key === 'Tab') {
-    const fields = [...$('settingsModal').querySelectorAll('button,input')];
+    const fields = [...$('settingsModal').querySelectorAll('button,input,select,summary')];
     const first = fields[0], last = fields.at(-1);
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
@@ -1053,11 +1444,18 @@ $('settingsModal').addEventListener('keydown', (event) => {
 $('studioSettingsForm').addEventListener('submit', (event) => {
   event.preventDefault();
   if (state.batchBusy) return;
-  const previous = $('project').value;
+  const previous = Object.fromEntries(['project', 'config_file', ...Object.values(dataSettingsFields)].map(key => [key, $(key).value]));
   $('project').value = $('defaultComputeProject').value.trim();
-  try { settings(); }
+  for (const [id, key] of Object.entries(dataSettingsFields)) {
+    const value = $(id).value.trim();
+    if (key === 'analysis3_module' && value) addRuntimeOption($(key), value);
+    $(key).value = value;
+  }
+  if ($('config_dir').value) $('config_file').value = '';
+  try { syncRuntimeFields(); settings(); }
   catch (error) {
-    $('project').value = previous;
+    for (const [key, value] of Object.entries(previous)) $(key).value = value;
+    syncRuntimeFields();
     $('settingsError').textContent = `Could not save settings: ${error.message}`;
     $('settingsError').hidden = false;
     return;
@@ -1065,6 +1463,7 @@ $('studioSettingsForm').addEventListener('submit', (event) => {
   clearRunReview();
   if (state.runBatch) renderBatch();
   closeStudioSettings();
+  refreshNativeInputSettings();
   toast('Studio settings saved.');
 });
 $('project').addEventListener('change', () => { settings(); });
@@ -1081,18 +1480,19 @@ function showMonitorAccess(message, checking = false) {
 }
 function setRunAccess(allowed) {
   state.runAccess = allowed;
-  for (const view of ['runs', 'results', 'monitor']) {
+  if (typeof renderEvaluationAccess === 'function') renderEvaluationAccess();
+  for (const view of [...runTabs, 'monitor']) {
     document.querySelector(`[data-view="${view}"]`).hidden = !allowed;
   }
+  for (const tab of runTabs) document.querySelector(`[data-tab="${tab}"]`).hidden = !allowed;
   if (!allowed) {
-    if (['runs', 'results', 'monitor'].includes(state.view)) setView('editor');
-    state.jobRequest++; state.jobs = []; state.selectedJob = null; state.jobState = null;
-    state.outputFiles = []; clearOutputPreview(); clearReport();
-    $('jobDetails').hidden = true; $('jobsList').replaceChildren();
-    $('stdoutLog').textContent = ''; $('stderrLog').textContent = '';
-    $('resultsRun').innerHTML = '<option value="">Select a run</option>';
-    $('resultsLogs').disabled = true;
-    renderOutputFiles();
+    state.jobsRequest = (state.jobsRequest || 0) + 1;
+    state.jobs = []; state.jobsTotal = 0; state.jobsOffset = 0;
+    clearSelectedJob(); renderJobs();
+    if (runTabs.includes(state.editorTab)) state.editorTab = 'pipeline';
+    if ([...runTabs, 'monitor', 'recipe-results'].includes(state.view)) setView(state.yaml ? 'editor' : 'gallery');
+    else if (state.view === 'editor') setView('editor');
+    recordNavigation(true);
   }
 }
 function resetMonitorAccess() {
@@ -1221,7 +1621,7 @@ $('monitorRows').addEventListener('click', async (event) => {
   const run = event.target.closest('[data-monitor-run]');
   if (run) openMonitorBatch([run.dataset.monitorRun]);
   const details = event.target.closest('[data-monitor-job]');
-  if (details) { state.selectedJob = details.dataset.monitorJob; setView('runs'); }
+  if (details) { setView('logs'); selectJob(details.dataset.monitorJob); }
 });
 function addRuntimeOption(select, value) {
   if (![...select.options].some((option) => option.value === value)) select.add(new Option(value, value));
@@ -1270,9 +1670,16 @@ function renderMonitorSelection(rows = monitorVisible().rows) {
   const matchingSelected = monitorMatches().filter((recipe) => monitorSelection.has(recipe.path)).length;
   $('monitorSelectionSummary').textContent = `${monitorSelection.size} selected across all pages${monitorSelection.size > matchingSelected ? ` · ${monitorSelection.size - matchingSelected} hidden by current filters` : ''}. Each recipe becomes one PBS job. Run all includes the entire library, regardless of filters.`;
 }
+function restoreEvaluationWorkDir() {
+  if (state.runBatch?.evaluationBlock) $('work_dir').value = state.runBatch.originalWorkDir;
+  $('work_dir').readOnly = false;
+}
 function openMonitorBatch(paths) {
   if (!state.monitorUser || state.batchBusy || !paths.length) return;
+  restoreEvaluationWorkDir();
   state.runBatch = {items: [...new Set(paths)].map((path) => ({path, status: 'Not checked'})), closed: false};
+  $('work_dir').readOnly = false;
+  $('batchHint').textContent = 'One PBS job per recipe, using library YAML and the settings below. Editor drafts are not included. Keep this tab open until submission finishes.';
   $('host').value = 'gadi.nci.org.au';
   if (state.executionMode === 'ssh') $('username').value = state.monitorUser;
   const module = $('monitorAnalysis3').value;
@@ -1286,13 +1693,15 @@ function openMonitorBatch(paths) {
   $('submitButton').disabled = false;
   renderBatch();
   $('runModal').hidden = false;
+  prepareResourceDefaults();
 }
 function renderBatch() {
   const batch = state.runBatch;
   if (!batch) return;
+  if (batch.evaluationBlock) return renderEvaluationBatch();
   const count = batch.items.length;
-  $('batchSummary').textContent = `${count} recipe${count === 1 ? '' : 's'} / ${count} PBS job${count === 1 ? '' : 's'} · ${$('analysis3_module').value || 'Current/custom environment'} · Per job: ${$('ncpus').value} CPUs, ${$('memory_gb').value} GB memory, ${$('jobfs_gb').value} GB jobfs, ${$('walltime').value} walltime · Charging project: ${$('project').value || 'not set'}`;
-  $('batchRecipes').innerHTML = batch.items.map((item, index) => `<div class="batch-item"><div><strong>${escapeHtml(item.path)}</strong><span>${escapeHtml(item.status)}${item.job ? ` · ${escapeHtml(item.job.job_id)}` : ''}</span>${item.error ? `<p class="batch-error">${escapeHtml(item.error)}</p>` : ''}${item.checks ? `<details><summary>Preflight details</summary>${item.checks.map((check) => `<p>${escapeHtml(check.level)} · ${escapeHtml(check.label)}: ${escapeHtml(check.detail)}</p>`).join('')}</details>` : ''}</div>${!batch.closed && !state.batchBusy ? `<button class="button ghost small-button" data-batch-remove="${index}" type="button" aria-label="Remove ${escapeHtml(item.path)}">Remove</button>` : ''}</div>`).join('');
+  $('batchSummary').textContent = `${count} recipe${count === 1 ? '' : 's'} / ${count} PBS job${count === 1 ? '' : 's'} · ${$('analysis3_module').value || 'Current/custom environment'} · Resources shown per recipe below · Charging project: ${$('project').value || 'not set'}`;
+  $('batchRecipes').innerHTML = batch.items.map((item, index) => `<div class="batch-item"><div><strong>${escapeHtml(item.path)}</strong><span>${escapeHtml(item.status)}${item.job ? ` · ${escapeHtml(item.job.job_id)}` : ''}</span><p>${escapeHtml(resourceSummary(batchItemSettings(item)))}</p><p>${escapeHtml(resourceDescription(resourceProfile(item.path)))}</p>${item.error ? `<p class="batch-error">${escapeHtml(item.error)}</p>` : ''}${item.checks ? `<details><summary>Preflight details</summary>${item.checks.map((check) => `<p>${escapeHtml(check.level)} · ${escapeHtml(check.label)}: ${escapeHtml(check.detail)}</p>`).join('')}</details>` : ''}</div>${!batch.closed && !state.batchBusy ? `<button class="button ghost small-button" data-batch-remove="${index}" type="button" aria-label="Remove ${escapeHtml(item.path)}">Remove</button>` : ''}</div>`).join('');
 }
 function setBatchBusy(busy) {
   state.batchBusy = busy;
@@ -1305,8 +1714,9 @@ function setBatchBusy(busy) {
   renderMonitor();
 }
 async function submitBatch() {
+  if (state.runBatch?.evaluationBlock) return submitEvaluationBatch();
   const batch = state.runBatch;
-  if (!batch || batch.closed || state.batchBusy || !batch.items.length) return;
+  if (!batch || batch.closed || state.batchBusy || state.resourcesLoading || !batch.items.length) return;
   const queue = state.reviewSignature && state.reviewSignature === reviewSignature();
   const runSettings = settings();
   state.batchStop = false;
@@ -1323,7 +1733,9 @@ async function submitBatch() {
           renderBatch();
           try {
             if (!item.yaml) item.yaml = (await api('/recipes/' + item.path.split('/').map(encodeURIComponent).join('/'))).yaml;
-            const result = await post('/remote/preflight', {yaml: item.yaml, settings: runSettings});
+            const result = await post('/remote/preflight', {yaml: item.yaml, settings: batchItemSettings(item, runSettings)});
+            item.reviewedSettings = result.settings || batchItemSettings(item, runSettings);
+            item.detectedStorage = item.reviewedSettings.storage;
             item.checks = result.checks;
             item.status = result.ready ? 'Ready' : 'Blocked';
           } catch (error) { item.status = 'Blocked'; item.error = error.message; }
@@ -1347,7 +1759,7 @@ async function submitBatch() {
         item.status = 'Submitting'; renderBatch();
         $('batchProgress').textContent = `Submitting ${submitted + 1} of ${batch.items.length} recipes…`;
         try {
-          item.job = await post('/remote/submit', {yaml: item.yaml, recipe_path: item.path, settings: runSettings});
+          item.job = await post('/remote/submit', {yaml: item.yaml, recipe_path: item.path, settings: item.reviewedSettings});
           item.status = 'Submitted'; submitted++;
           monitorSelection.delete(item.path);
         } catch (error) {
@@ -1420,7 +1832,7 @@ async function probeRemote() {
   $('probeError').hidden = true;
   $('probeError').textContent = '';
   try {
-    const s = settings(); const result = await post('/remote/probe', { host: s.host, username: s.username, esmvaltool_command: s.esmvaltool_command, setup_command: s.setup_command, analysis3_module: s.analysis3_module });
+    const s = settings(); const result = await post('/remote/probe', { host: s.host, username: s.username, esmvaltool_command: s.esmvaltool_command, setup_command: s.setup_command, analysis3_module: s.analysis3_module, moppy_source: s.moppy_source });
     if (s.esmvaltool_command === 'esmvaltool' && result.esmvaltool_path) $('esmvaltool_command').value = result.esmvaltool_path;
     if (!$('project').value.trim() && result.project) $('project').value = result.project;
     const project = $('project').value.trim();
@@ -1445,14 +1857,16 @@ async function probeRemote() {
     $('probeError').hidden = false;
   }
 }
-async function previewScript() {
+async function previewScript(expand = true) {
   try {
     const item = state.runBatch?.items[0];
-    if (item && !item.yaml) item.yaml = (await api('/recipes/' + item.path.split('/').map(encodeURIComponent).join('/'))).yaml;
-    const result = await post('/remote/preview', { yaml: item ? item.yaml : state.yaml, settings: settings() }); $('pbsScript').textContent = result.script; document.querySelector('.script-preview').open = true; return true; }
-  catch (err) { toast(err.message, true); return false; }
+    if (item && !item.yaml) item.yaml = state.runBatch?.evaluationBlock
+      ? (await post('/evaluation-blocks/preview', {recipe_path: item.path, dataset_yaml: state.runBatch.evaluationBlock.dataset_yaml})).yaml
+      : (await api('/recipes/' + item.path.split('/').map(encodeURIComponent).join('/'))).yaml;
+    const result = await post('/remote/preview', { yaml: item ? item.yaml : state.yaml, settings: item ? batchItemSettings(item) : settings() }); $('pbsScript').textContent = result.script; if (expand) document.querySelector('.script-preview').open = true; return true; }
+  catch (err) { $('submitError').hidden = false; $('submitError').textContent = err.message; toast(err.message, true); return false; }
 }
-function reviewSignature() { return JSON.stringify({recipes: state.runBatch ? state.runBatch.items.map(({path, yaml}) => ({path, yaml})) : state.yaml, settings: settings()}); }
+function reviewSignature() { return JSON.stringify({recipes: state.runBatch ? state.runBatch.items.map(item => ({path: item.path, yaml: item.yaml, settings: batchItemSettings(item)})) : state.yaml, settings: settings()}); }
 function clearRunReview() {
   state.reviewSignature = null;
   $('runReview').hidden = true;
@@ -1462,67 +1876,237 @@ function clearRunReview() {
   $('submitButton').textContent = 'Review & check ↗';
 }
 async function submitJob() {
+  if (!state.runBatch && globalThis.StudioUX?.ensureApplied() === false) { $('runModal').hidden = true; return; }
+  if (state.resourcesLoading) return;
   if (state.runBatch) return submitBatch();
   const signature = reviewSignature();
   const button = $('submitButton');
   if (state.reviewSignature !== signature) {
     clearRunReview(); button.disabled = true; button.textContent = 'Checking Gadi…';
     try {
-      if (!await previewScript()) return;
+      if (!await previewScript(false)) return;
       const result = await post('/remote/preflight', {yaml: state.yaml, settings: settings()});
       if (reviewSignature() !== signature) return;
+      if (result.settings) $('storage').value = result.settings.storage;
+      const reviewedSignature = reviewSignature();
+      if (!await previewScript(false) || reviewSignature() !== reviewedSignature) return;
       $('runReview').hidden = false;
       $('runReview').innerHTML = `<strong>${escapeHtml(result.summary.title)} · ${result.ready ? 'Ready for your review' : 'Fix blocking checks'}</strong><p>${escapeHtml(`${$('project').value} · ${$('queue').value} · ${$('walltime').value} · ${$('ncpus').value} CPU · ${$('memory_gb').value} GB`)}</p>${result.checks.map((check) => `<div class="review-check ${escapeHtml(check.level)}"><span>${check.level === 'ok' ? '✓' : check.level === 'error' ? '×' : '!'}</span><b>${escapeHtml(check.label)}</b><span>${escapeHtml(check.detail)}</span></div>`).join('')}`;
-      if (result.ready) state.reviewSignature = signature;
-    } catch (err) { toast(err.message, true); }
-    finally { button.disabled = false; button.textContent = state.reviewSignature === signature ? 'Queue job ↗' : 'Review & check ↗'; }
+      if (result.ready) state.reviewSignature = reviewedSignature;
+    } catch (err) { $('submitError').hidden = false; $('submitError').textContent = err.message; toast(err.message, true); }
+    finally { if (!$('runReview').hidden) $('runReview').scrollIntoView({block: 'nearest', behavior: 'smooth'}); button.disabled = false; button.textContent = state.reviewSignature === reviewSignature() ? 'Queue job ↗' : 'Review & check ↗'; }
     return;
   }
   button.disabled = true; button.textContent = 'Submitting…';
   $('submitError').hidden = true;
   try {
     const result = await post('/remote/submit', {yaml: state.yaml, settings: settings(), recipe_path: state.libraryPath});
-    $('runModal').hidden = true; clearRunReview(); toast('Submitted PBS job ' + result.job_id); setView('runs');
+    $('runModal').hidden = true; clearRunReview(); toast('Submitted PBS job ' + result.job_id);
+    state.jobsOffset = 0;
+    if (state.runAccess) {
+      if (state.libraryPath) setTab('logs'); else setView('logs');
+      selectJob(result.id, result);
+    }
   } catch (err) {
     $('submitError').textContent = `Submission failed: ${err.message}`;
     $('submitError').hidden = false;
   }
   finally { button.disabled = false; if (state.reviewSignature === signature) button.textContent = 'Queue job ↗'; }
 }
+function runContextKey() {
+  const evaluation = activeEvaluationRecipe();
+  if (evaluation) return 'evaluation:' + JSON.stringify([evaluation.blockId, evaluation.path]);
+  return state.view === 'editor' ? `recipe:${state.libraryPath || ''}` : 'all';
+}
+function jobMatchesRunContext(record) {
+  if (state.runContext?.startsWith('evaluation:')) {
+    return !!record && activeEvaluationRecipe()?.history.some(run => run.job?.id === record.id);
+  }
+  return !state.runContext?.startsWith('recipe:') || record?.recipe_path === state.runContext.slice(7);
+}
+function syncRunContext() {
+  const context = runContextKey();
+  if (state.runContext !== context) {
+    state.runContext = context;
+    state.jobsRequest = (state.jobsRequest || 0) + 1;
+    state.jobs = []; state.jobsOffset = 0; state.jobsTotal = 0;
+    clearSelectedJob();
+    renderJobs();
+  }
+  const scoped = context !== 'all';
+  const evaluation = context.startsWith('evaluation:');
+  document.querySelectorAll('.run-scope-label').forEach((label) => { label.textContent = evaluation ? 'EVALUATION RECIPE / PBS RUNS' : scoped ? 'THIS RECIPE / PBS RUNS' : 'STUDIO / ALL RECIPES'; });
+  const recipe = activeEvaluationRecipe();
+  $('runsDescription').textContent = scoped ? `Previous runs of ${recipe?.path || state.libraryPath || state.name}, newest first.` : 'Previous PBS runs across all recipes, newest first.';
+  for (const id of ['resultsRunLabel', 'logsRunLabel']) $(id).textContent = scoped ? 'Run of this recipe' : 'Run';
+  $('runHistoryNote').textContent = evaluation
+    ? `Runs linked to this recipe in ${recipe.blockName}, including imported jobs and older snapshots.` : scoped
+    ? 'Runs are linked by their library recipe path, including edited versions. Older runs without a recipe link are available in the global Runs page.'
+    : 'Status is the last PBS check. Open Logs to monitor a run; PBS completion does not confirm every diagnostic succeeded.';
+}
+function clearSelectedJob() {
+  state.jobRequest++; state.selectedJob = null; state.selectedRun = null; state.jobState = null;
+  state.jobLoading = null; state.jobStatusFailed = false;
+  state.outputFiles = []; clearOutputPreview(); clearReport(); renderOutputFiles();
+  $('jobDetails').hidden = true; $('logsEmpty').hidden = false;
+  $('logsEmpty').textContent = 'Select a run to view its logs.';
+  $('stdoutLog').textContent = ''; $('stderrLog').textContent = '';
+  $('resultsLogs').disabled = true; $('resultsRunStatus').textContent = '';
+  $('outputsSummary').textContent = 'Select a run to view its results.';
+  $('outputStatus').textContent = '';
+  $('reportStatus').textContent = 'Select a run to view its report.';
+  for (const id of ['resultsRun', 'logsRun']) $(id).value = '';
+}
+function runState(job) { return job.cancelled ? 'cancelled' : job.state || job.last_status?.state || 'unchecked'; }
+function runLabel(job) {
+  return `${job.job_id} · ${new Date(job.submitted_at).toLocaleString()} · ${runState(job)}${state.runContext === 'all' ? ` · ${job.title || 'Untitled recipe'}` : ''}`;
+}
+function renderJobs() {
+  const jobs = state.jobs;
+  const choices = state.selectedRun && !jobs.some((job) => job.id === state.selectedRun.id) ? [state.selectedRun, ...jobs] : jobs;
+  for (const id of ['resultsRun', 'logsRun']) {
+    $(id).innerHTML = '<option value="">Select a run</option>' + choices.map((job) => `<option value="${escapeHtml(job.id)}">${escapeHtml(runLabel(job))}</option>`).join('');
+    $(id).value = state.selectedJob || '';
+  }
+  $('jobsList').innerHTML = jobs.map((job) => `<article class="run-entry ${job.id === state.selectedJob ? 'selected' : ''}">
+    <div class="run-entry-main"><strong>${escapeHtml(job.title || job.job_id)}</strong><span>${escapeHtml(job.job_id)} · ${escapeHtml(new Date(job.submitted_at).toLocaleString())}</span><small>${escapeHtml([job.recipe_path, job.project, job.queue].filter(Boolean).join(' · '))}</small></div>
+    <div class="run-state-summary"><span class="run-state" data-state="${escapeHtml(runState(job))}">PBS: ${escapeHtml(runState(job))}</span><small>${escapeHtml(globalThis.StudioUX?.runOutcome(job) || '')}</small></div>
+    <div class="run-entry-actions"><button class="button subtle small-button" data-job="${escapeHtml(job.id)}" data-open="logs" type="button">Monitor / logs</button><button class="button ghost small-button" data-job="${escapeHtml(job.id)}" data-open="results" type="button">Results</button></div>
+  </article>`).join('') || '<p class="empty">No runs found.</p>';
+  $('jobsList').querySelectorAll('[data-job]').forEach((button) => button.addEventListener('click', () => {
+    const record = state.jobs.find((job) => job.id === button.dataset.job);
+    openRecipeRun(button.dataset.job, button.dataset.open, record);
+  }));
+  const offset = state.jobsOffset || 0;
+  const total = state.jobsTotal || 0;
+  $('jobsPage').textContent = total ? `${offset + 1}–${Math.min(offset + jobs.length, total)} of ${total} runs` : '0 runs';
+  $('jobsPrevious').disabled = !offset;
+  $('jobsNext').disabled = offset + jobs.length >= total;
+  globalThis.StudioUX?.renderRunNavigation();
+}
 async function refreshJobs() {
   if (!state.runAccess) return;
+  const context = state.runContext;
   const version = monitorVersion;
+  const request = state.jobsRequest = (state.jobsRequest || 0) + 1;
+  if (context === 'recipe:') {
+    $('jobsStatus').textContent = 'This local file has no library recipe link. Use the global Runs page to browse its submissions.';
+    $('logsEmpty').textContent = $('reportStatus').textContent = $('jobsStatus').textContent;
+    return;
+  }
+  const params = new URLSearchParams({offset: state.jobsOffset || 0, limit: 25});
+  if (context?.startsWith('recipe:')) params.set('recipe_path', context.slice(7));
+  $('jobsStatus').textContent = 'Loading run history…';
   try {
-    const result = await api('/jobs');
-    if (!state.runAccess || version !== monitorVersion) return;
-    state.jobs = result.jobs;
-    $('resultsRun').innerHTML = '<option value="">Select a run</option>' + result.jobs.map((job) => `<option value="${escapeHtml(job.id)}">${escapeHtml(job.title || job.job_id)} · ${escapeHtml(job.job_id)} · ${escapeHtml(new Date(job.submitted_at).toLocaleString())}</option>`).join('');
-    $('resultsRun').value = state.selectedJob || '';
-    $('jobsList').innerHTML = result.jobs.map((job) => `<button class="job-entry" data-id="${escapeHtml(job.id)}"><span class="job-icon">↗</span><span><strong>${escapeHtml(job.title || job.job_id)}</strong><small>${escapeHtml(job.job_id)} · ${new Date(job.submitted_at).toLocaleString()}${job.cancelled ? ' · Cancelled' : ''}</small></span><span class="job-queue">${escapeHtml(job.queue)}</span></button>`).join('') || '<p class="empty">No jobs submitted yet.</p>';
-    $('jobsList').querySelectorAll('.job-entry').forEach((button) => button.addEventListener('click', () => selectJob(button.dataset.id)));
-    if (state.selectedJob) await selectJob(state.selectedJob);
-    else if (state.view === 'results' && result.jobs.length) await selectJob(result.jobs[0].id);
-  } catch (err) { toast(err.message, true); }
+    let result;
+    if (context?.startsWith('evaluation:')) {
+      const evaluation = activeEvaluationRecipe();
+      const history = evaluation.blockId ? await api(`/evaluation-blocks/${evaluation.blockId}/recipe-history?${new URLSearchParams({recipe_path: evaluation.path})}`) : {runs: []};
+      if (!state.runAccess || version !== monitorVersion || request !== state.jobsRequest || context !== state.runContext) return;
+      evaluation.history = history.runs;
+      // Imported jobs may have no library recipe_path. Use the saved evaluation
+      // links, keeping their original records and exact job identities intact.
+      const jobs = [...new Map(history.runs.filter(run => run.job).map(run => [run.job.id, run.job])).values()]
+        .sort((a, b) => (b.submitted_at || '').localeCompare(a.submitted_at || '') || b.id.localeCompare(a.id));
+      const offset = state.jobsOffset || 0;
+      result = {jobs: jobs.slice(offset, offset + 25), total: jobs.length};
+    } else result = await api('/jobs?' + params);
+    if (!state.runAccess || version !== monitorVersion || request !== state.jobsRequest || context !== state.runContext) return;
+    state.jobs = result.jobs.filter(jobMatchesRunContext); state.jobsTotal = result.total;
+    if (state.jobsOffset >= result.total && state.jobsOffset > 0) {
+      state.jobsOffset = Math.max(0, Math.floor((result.total - 1) / 25) * 25);
+      return refreshJobs();
+    }
+    renderJobs();
+    $('jobsStatus').textContent = result.total ? `${result.total} saved ${result.total === 1 ? 'run' : 'runs'} · History updated at ${new Date().toLocaleTimeString()}` : context === 'all' ? 'No saved runs yet.' : 'No runs have been submitted for this recipe yet.';
+    const snapshot = context?.startsWith('evaluation:') ? activeEvaluationRecipe().snapshot : null;
+    const snapshotJob = snapshot?.job;
+    if (!state.selectedJob && snapshot && !snapshotJob) {
+      $('logsEmpty').textContent = $('reportStatus').textContent = 'No job was submitted for this evaluation version. Choose a submitted run from history.';
+      return;
+    }
+    if (!state.selectedJob && snapshotJob) await selectJob(snapshotJob.id, snapshotJob);
+    else if (!state.selectedJob && state.jobs.length) await selectJob(state.jobs[0].id, state.jobs[0]);
+    else if (state.selectedJob && (!state.jobLoading || state.jobLoadingTab !== activeRunTab())) await selectJob(state.selectedJob, state.selectedRun);
+    if (activeRunTab() === 'runs' && request === state.jobsRequest) refreshHistoryStatuses(request);
+    if (!result.total && !state.selectedJob) {
+      $('logsEmpty').textContent = $('reportStatus').textContent = 'No runs yet. Submit this recipe to start tracking its logs and results.';
+    }
+  } catch (err) {
+    if (request === state.jobsRequest) {
+      $('jobsStatus').textContent = err.message;
+      if (!state.selectedJob) $('logsEmpty').textContent = $('reportStatus').textContent = err.message;
+    }
+  }
 }
-async function selectJob(id) {
+async function refreshHistoryStatuses(request) {
+  const pending = state.jobs.filter((job) => job.id !== state.selectedJob && (activeJobStates.includes(runState(job)) || ['unknown', 'unchecked'].includes(runState(job))));
+  state.historyLoading = request;
+  await Promise.all(Array.from({length: Math.min(4, pending.length)}, async () => {
+    while (pending.length && request === state.jobsRequest && state.runAccess && activeRunTab() === 'runs') {
+      const job = pending.shift();
+      try {
+        const status = await api('/jobs/' + job.id);
+        if (request !== state.jobsRequest || !state.runAccess) return;
+        state.jobs = state.jobs.map((item) => item.id === job.id ? status : item);
+        renderJobs();
+      } catch (_) { /* Preserve the last recorded status when PBS is unavailable. */ }
+    }
+  }));
+  if (state.historyLoading === request) state.historyLoading = null;
+}
+async function selectJob(id, record = null) {
   if (!state.runAccess) return;
+  record = record || state.jobs.find((job) => job.id === id) || (state.selectedRun?.id === id ? state.selectedRun : null);
+  if (!jobMatchesRunContext(record)) return;
   const changed = state.selectedJob !== id;
+  if (changed) { clearSelectedJob(); setResultsMode('report'); }
   const request = ++state.jobRequest;
-  if (changed) { clearOutputPreview(); clearReport(); state.outputFiles = []; renderOutputFiles(); setResultsMode('report'); }
-  state.selectedJob = id; $('jobDetails').hidden = false;
-  $('resultsRun').value = id;
+  const tab = activeRunTab();
+  state.jobLoading = request; state.jobLoadingTab = tab;
+  state.selectedJob = id; state.selectedRun = record;
+  state.jobState = record ? runState(record) : null;
+  $('jobDetails').hidden = false; $('logsEmpty').hidden = true;
   $('resultsLogs').disabled = false;
-  const record = state.jobs.find((job) => job.id === id); $('selectedJobTitle').textContent = 'Job ' + (record?.job_id || id);
+  $('selectedJobTitle').textContent = 'PBS job ' + (record?.job_id || id);
+  if (changed) {
+    if (runTabs.includes(tab)) $(tab + 'Tab').scrollTop = 0;
+    $('selectedJobState').textContent = $('resultsRunStatus').textContent = 'Checking PBS status…';
+    $('stdoutLog').textContent = $('stderrLog').textContent = 'Loading logs…';
+    $('cancelJob').hidden = true;
+    $('logRefreshStatus').textContent = '';
+  }
+  renderJobs();
   try {
-    const [statusResult, logsResult, outputsResult] = await Promise.allSettled([api('/jobs/' + id), api('/jobs/' + id + '/logs'), api('/jobs/' + id + '/outputs')]);
+    const [statusResult, logsResult, outputsResult] = await Promise.allSettled([
+      api('/jobs/' + id),
+      tab === 'logs' ? api('/jobs/' + id + '/logs') : Promise.resolve(null),
+      tab === 'results' ? api('/jobs/' + id + '/outputs') : Promise.resolve(null),
+    ]);
     if (request !== state.jobRequest) return;
     const status = statusResult.value;
-    state.jobState = status?.state;
-    $('selectedJobState').textContent = status ? `${status.state}${status.exit_status !== null && status.exit_status !== undefined ? ' · exit ' + status.exit_status : ''} · ${status.remote_dir}${status.detail ? ' · ' + status.detail : ''}` : statusResult.reason.message;
-    $('cancelJob').hidden = !['queued', 'running', 'held'].includes(status?.state);
-    const logs = logsResult.value;
-    $('stdoutLog').textContent = logs ? (logs.stdout || 'No output yet.') : logsResult.reason.message;
-    $('stderrLog').textContent = logs?.stderr || 'No errors.';
+    state.jobStatusFailed = !status;
+    if (status) {
+      state.selectedRun = status;
+      state.jobState = runState(status);
+      state.jobs = state.jobs.map((job) => job.id === id ? status : job);
+      renderJobs();
+    }
+    const detail = status ? `${state.jobState}${status.exit_status != null ? ' · PBS exit ' + status.exit_status : ''} · ${status.remote_dir}${status.detail ? ' · ' + status.detail : ''}` : `Status unavailable: ${statusResult.reason.message}`;
+    $('selectedJobTitle').textContent = 'PBS job ' + (status?.job_id || record?.job_id || id);
+    $('selectedJobState').textContent = $('resultsRunStatus').textContent = detail;
+    $('cancelJob').hidden = !activeJobStates.includes(status?.state);
+    if (tab === 'logs') {
+      const logs = logsResult.value;
+      globalThis.StudioUX?.renderRunHelp(status || record || {}, logs);
+      for (const stream of ['stdout', 'stderr']) {
+        const panel = $(stream + 'Log');
+        panel.textContent = logs ? (logs[stream] || (stream === 'stdout' ? 'No standard output yet.' : 'No standard error yet.')) : `Logs unavailable: ${logsResult.reason.message}`;
+        if ($('followLogs').checked) panel.scrollTop = panel.scrollHeight;
+      }
+      $('logRefreshStatus').textContent = `${logs ? 'Logs updated' : 'Log check failed'} at ${new Date().toLocaleTimeString()}${activeJobStates.includes(state.jobState) || statusResult.status === 'rejected' ? ' · Refreshing every 30 seconds while this tab is open.' : ' · Automatic refresh paused; use Refresh logs to check again.'}`;
+    }
+    if (tab !== 'results') return;
     if (outputsResult.status === 'rejected') {
       clearReport(); $('reportStatus').textContent = outputsResult.reason.message;
       $('outputsSummary').textContent = outputsResult.reason.message;
@@ -1531,6 +2115,7 @@ async function selectJob(id) {
     const outputs = outputsResult.value;
     state.outputFiles = outputs.files;
     updateReport(outputs);
+    if (!outputs.reports?.length && outputs.files.length) setResultsMode('files');
     $('outputsSummary').textContent = outputs.available ? `${outputs.files.length} files · ${outputs.root}${outputs.truncated ? ' · listing limit reached; narrow the run output collection' : ''}` : outputs.detail;
     $('outputStatus').textContent = outputs.detail || (outputs.files.length ? '' : 'No outputs yet. Refresh after the job starts writing results.');
     renderOutputFiles();
@@ -1538,7 +2123,21 @@ async function selectJob(id) {
       const first = outputs.files.find((file) => ['image', 'pdf'].includes(file.kind)) || outputs.files.find((file) => file.kind !== 'html');
       if (first) previewOutput(first.path);
     }
-  } catch (err) { if (request === state.jobRequest) $('selectedJobState').textContent = err.message; }
+  } catch (err) {
+    if (request === state.jobRequest) $('selectedJobState').textContent = $('resultsRunStatus').textContent = err.message;
+  } finally { if (state.jobLoading === request) state.jobLoading = null; }
+}
+
+async function openRecipeRun(id, tab = activeRunTab(), record = null) {
+  const context = activeEvaluationRecipe();
+  const snapshot = context?.history.find(run => run.job?.id === id);
+  if (context && !snapshot) return;
+  if (snapshot && (!context.snapshot || evaluationVersionKey(snapshot) !== evaluationVersionKey(context.snapshot))) {
+    if (!await openEvaluationRecipe(context.path, snapshot, tab, context)) renderJobs();
+    return;
+  }
+  showRunTab(tab);
+  await selectJob(id, record);
 }
 
 function setResultsMode(mode) {
@@ -1550,8 +2149,12 @@ function setResultsMode(mode) {
 function clearReport() {
   state.reportRequest++;
   state.reportPath = null;
-  $('reportFrame').hidden = true;
-  $('reportFrame').removeAttribute('src');
+  // Removing src from a loaded iframe navigates it to about:blank and creates
+  // an extra browser Back stop. Remove its browsing context instead.
+  const frame = $('reportFrame').cloneNode(false);
+  frame.hidden = true;
+  frame.removeAttribute('src');
+  $('reportFrame').replaceWith(frame);
   $('reportToolbar').hidden = true;
   $('openReport').removeAttribute('href');
   $('reportStatus').hidden = false;
@@ -1568,7 +2171,7 @@ function updateReport(outputs) {
   }
   $('reportToolbar').hidden = false;
   $('reportSelect').value = reports.includes(previous) ? previous : reports[0];
-  if (state.view === 'results' && (!previous || !reports.includes(previous))) loadReport($('reportSelect').value);
+  if (activeRunTab() === 'results' && (!previous || !reports.includes(previous))) loadReport($('reportSelect').value);
 }
 async function loadReport(path) {
   if (!path || !state.selectedJob) return;
@@ -1695,6 +2298,7 @@ async function downloadOutput() {
 }
 document.querySelectorAll('[data-tab]').forEach((button) => button.addEventListener('click', () => setTab(button.dataset.tab)));
 document.querySelectorAll('[data-view]').forEach((button) => button.addEventListener('click', () => setView(button.dataset.view)));
+$('resumeRecipe').addEventListener('click', () => setView('editor'));
 const newRecipeForm = $('newRecipeForm');
 attachScriptPicker(newRecipeForm.querySelector('.recipe-form-section:last-of-type'), newRecipeForm.elements.script_path);
 newRecipeForm.querySelector('.esgf-wizard-search').innerHTML = esgfSearchMarkup();
@@ -1703,12 +2307,22 @@ attachEsgfSearch(newRecipeForm, {dataset: '[name="dataset"]', project: '[name="p
   if (item.variable) newRecipeForm.elements.variable.value = item.variable;
   scheduleNewRecipePreview();
 });
-const newRecipeValues = () => Object.fromEntries(new FormData(newRecipeForm).entries());
+newRecipeForm.querySelector('.dataset-source-choice').innerHTML = datasetSourceMarkup();
+const newRecipeNative = attachNativeInputPicker(newRecipeForm, {onChange: entry => {
+  if (entry && newRecipeNative.active) {
+    newRecipeForm.elements.variable.value = entry.facets.short_name;
+    newRecipeForm.elements.short_name.value = '';
+    newRecipeForm.elements.mip.value = entry.facets.mip;
+  }
+  scheduleNewRecipePreview();
+}});
+const newRecipeValues = () => nativeRecipeValues(newRecipeForm, newRecipeNative);
 function closeNewRecipeBuilder() { $('newRecipeModal').hidden = true; clearTimeout(state.recipePreviewTimer); state.recipePreviewVersion++; }
 function scheduleNewRecipePreview() {
   clearTimeout(state.recipePreviewTimer);
   const version = ++state.recipePreviewVersion;
-  if (!newRecipeForm.checkValidity()) {
+  $('createRecipe').disabled = newRecipeNative.active && !newRecipeNative.ready;
+  if ($('createRecipe').disabled || !newRecipeForm.checkValidity()) {
     $('newRecipePreview').textContent = 'Fill the required fields to preview the recipe.';
     $('newRecipeStatus').textContent = '';
     return;
@@ -1748,7 +2362,8 @@ newRecipeForm.addEventListener('submit', async (event) => {
     if (!canReplaceRecipe()) return;
     closeNewRecipeBuilder();
     setRecipe(result.yaml, result.name, true, null, true);
-    newRecipeForm.reset(); delete newRecipeForm.elements.filename.dataset.manual;
+    newRecipeForm.reset(); newRecipeForm.querySelector('.dataset-source').dispatchEvent(new Event('change'));
+    delete newRecipeForm.elements.filename.dataset.manual;
     $('newRecipePreview').textContent = 'Fill the required fields to preview the recipe.';
     toast('Recipe created. Continue in the pipeline.');
   } catch (err) { $('newRecipeStatus').textContent = err.message; }
@@ -1799,7 +2414,7 @@ $('clearLibraryFilters').addEventListener('click', () => {
   }
   renderLibrary();
 });
-$('yamlEditor').addEventListener('input', () => { state.yaml = $('yamlEditor').value; state.dirty = true; $('dirtyMark').hidden = false; persistDraft(); clearTimeout(state.parseTimer); state.parseTimer = setTimeout(parseCurrent, 400); });
+$('yamlEditor').addEventListener('input', () => { globalThis.StudioUX?.recordEdit(state.yaml, true); state.yaml = $('yamlEditor').value; state.dirty = true; $('dirtyMark').hidden = false; persistDraft(); clearTimeout(state.parseTimer); state.parseTimer = setTimeout(parseCurrent, 400); });
 $('yamlEditor').addEventListener('keydown', (event) => {
   if (event.key === 'Tab' && !event.shiftKey) {
     event.preventDefault();
@@ -1850,7 +2465,7 @@ document.addEventListener('keydown', (event) => {
     event.preventDefault(); saveRecipe(event.shiftKey);
   }
 });
-$('runButton').addEventListener('click', () => { if (!state.yaml) return toast('Open a recipe first.', true); state.runBatch = null; $('batchReview').hidden = true; $('runTitle').textContent = 'Run on Gadi'; $('submitButton').disabled = false; clearRunReview(); $('runModal').hidden = false; });
+$('runButton').addEventListener('click', () => { if (globalThis.StudioUX?.ensureApplied() === false) return; if (!state.yaml) return toast('Open a recipe first.', true); restoreEvaluationWorkDir(); state.runBatch = null; $('batchReview').hidden = true; $('runTitle').textContent = 'Run on Gadi'; $('submitButton').disabled = false; clearRunReview(); $('runModal').hidden = false; prepareResourceDefaults(); });
 $('closeScriptViewer').addEventListener('click', closeScriptViewer);
 $('scriptModal').addEventListener('click', (event) => { if (event.target === $('scriptModal')) closeScriptViewer(); });
 document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !$('scriptModal').hidden) closeScriptViewer(); });
@@ -1858,29 +2473,28 @@ $('copyScriptSource').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(scriptViewerSource); toast('Script source copied.'); }
   catch (_) { toast('Could not copy script source.', true); }
 });
-$('closeModal').addEventListener('click', () => { if (!state.batchBusy) $('runModal').hidden = true; });
-$('runModal').addEventListener('click', (event) => { if (event.target === $('runModal') && !state.batchBusy) $('runModal').hidden = true; });
-$('runModal').addEventListener('input', (event) => { if (event.target.matches('input,select,textarea')) { clearRunReview(); if (state.runBatch) renderBatch(); } });
-$('runModal').addEventListener('change', (event) => { if (event.target.matches('input,select,textarea')) { clearRunReview(); if (state.runBatch) renderBatch(); } });
+$('closeModal').addEventListener('click', () => { if (!state.batchBusy) { $('runModal').hidden = true; restoreEvaluationWorkDir(); } });
+$('runModal').addEventListener('click', (event) => { if (event.target === $('runModal') && !state.batchBusy) { $('runModal').hidden = true; restoreEvaluationWorkDir(); } });
+$('runModal').addEventListener('input', (event) => { if (event.target.matches('input,select,textarea')) { if (resourceFields.includes(event.target.id)) state.resourceEdited?.add(event.target.id); clearRunReview(); if (state.runBatch) renderBatch(); } });
+$('runModal').addEventListener('change', (event) => { if (event.target.matches('input,select,textarea')) { if (resourceFields.includes(event.target.id)) state.resourceEdited?.add(event.target.id); clearRunReview(); if (state.runBatch) renderBatch(); } });
 $('probeButton').addEventListener('click', probeRemote); $('previewButton').addEventListener('click', previewScript); $('submitButton').addEventListener('click', submitJob);
-$('refreshJobs').addEventListener('click', refreshJobs); $('refreshLog').addEventListener('click', () => { if (state.selectedJob) selectJob(state.selectedJob); });
+$('refreshJobs').addEventListener('click', refreshJobs);
+$('refreshLog').addEventListener('click', () => state.selectedJob ? selectJob(state.selectedJob, state.selectedRun) : refreshJobs());
 $('outputSearch').addEventListener('input', renderOutputFiles);
-$('viewResults').addEventListener('click', () => setView('results'));
-$('resultsLogs').addEventListener('click', () => setView('runs'));
-$('resultsRun').addEventListener('change', () => {
-  if ($('resultsRun').value) selectJob($('resultsRun').value);
-  else {
-    state.selectedJob = null; state.jobRequest++;
-    state.outputFiles = []; clearOutputPreview(); renderOutputFiles(); clearReport();
-    $('resultsLogs').disabled = true;
-    $('outputsSummary').textContent = 'Select a run to view its results.';
-    $('outputStatus').textContent = '';
-    $('reportStatus').textContent = 'Select a run to view its report.';
-  }
+$('viewResults').addEventListener('click', () => showRunTab('results'));
+$('resultsLogs').addEventListener('click', () => showRunTab('logs'));
+document.querySelectorAll('[data-run-tab]').forEach((button) => button.addEventListener('click', () => showRunTab(button.dataset.runTab)));
+for (const id of ['resultsRun', 'logsRun']) $(id).addEventListener('change', () => {
+  if ($(id).value) openRecipeRun($(id).value);
+  else { clearSelectedJob(); renderJobs(); }
+});
+for (const [id, direction] of [['jobsPrevious', -1], ['jobsNext', 1]]) $(id).addEventListener('click', () => {
+  state.jobsOffset = Math.max(0, (state.jobsOffset || 0) + direction * 25);
+  refreshJobs();
 });
 $('refreshResults').addEventListener('click', async () => {
   clearReport(); await refreshJobs();
-  if (!state.selectedJob) $('reportStatus').textContent = 'No runs yet. Submit a recipe to see its results here.';
+  if (!state.selectedJob) $('reportStatus').textContent = 'No runs selected. Browse run history to choose a previous run.';
 });
 $('reportMode').addEventListener('click', () => setResultsMode('report'));
 $('filesMode').addEventListener('click', () => setResultsMode('files'));
@@ -1890,7 +2504,9 @@ $('outputKind').addEventListener('change', renderOutputFiles);
 $('outputFiles').addEventListener('click', (event) => { const button = event.target.closest('[data-path]'); if (button) previewOutput(button.dataset.path); });
 $('downloadOutput').addEventListener('click', downloadOutput);
 setInterval(() => {
-  if (!document.hidden && $('runsTab').classList.contains('active') && state.selectedJob && ['queued', 'running', 'held', 'exiting'].includes(state.jobState)) selectJob(state.selectedJob);
+  if (document.hidden || !state.runAccess || !runTabs.includes(activeRunTab())) return;
+  if (activeRunTab() === 'runs') { if (!state.historyLoading) refreshJobs(); }
+  else if (state.selectedJob && !state.jobLoading && (state.jobStatusFailed || activeJobStates.includes(state.jobState) || ['unknown', 'unchecked'].includes(state.jobState))) selectJob(state.selectedJob, state.selectedRun);
 }, 30000);
 $('cancelJob').addEventListener('click', async () => {
   if (!state.selectedJob || !window.confirm('Cancel this PBS job on Gadi?')) return;
@@ -1923,7 +2539,7 @@ function startStudio(health) {
   document.querySelector('.shell').inert = false;
   try {
     const draft = JSON.parse(sessionStorage.getItem(draftKey) || 'null');
-    if (draft?.yaml && window.confirm(`Recover the edited draft of ${draft.name || 'recipe.yml'} from this tab?`)) setRecipe(draft.yaml, draft.name || 'recipe.yml', true, null, true, draft.libraryPath || null);
+    if (draft?.yaml && window.confirm(`Recover the edited draft of ${draft.name || 'recipe.yml'} from this tab?`)) setRecipe(draft.yaml, draft.name || 'recipe.yml', true, null, true, draft.libraryPath || null, draft.componentDrafts || {});
     else sessionStorage.removeItem(draftKey);
   } catch (_) { sessionStorage.removeItem(draftKey); }
   loadCatalogue(); loadLibrary(); checkMonitorAccess();
@@ -1942,6 +2558,9 @@ $('authForm').addEventListener('submit', async (event) => {
     $('authError').textContent = error.message === 'GUI access token required' ? 'That token was not accepted.' : error.message;
   } finally { $('authSubmit').disabled = false; }
 });
+globalThis.StudioUX?.initialize();
 restoreSettings();
+setView('gallery');
+initializeNavigation();
 // An authenticated ARE proxy supplies the API token on the server side.
 api('/health').then(startStudio).catch((error) => showAuth(error.message));

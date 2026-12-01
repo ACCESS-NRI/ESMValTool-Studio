@@ -5,25 +5,27 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ESMValTool Studio</title>
   <script>try { if (localStorage.getItem('esmval-studio-theme') === 'dark') document.documentElement.dataset.theme = 'dark'; } catch (_) {}</script>
-  <link rel="stylesheet" href="style.css?v=studio-are-access-1">
+  <link rel="stylesheet" href="style.css?v=studio-recipe-results-1">
 </head>
 <body>
-  <div class="shell">
+  <div class="shell global-view-active gallery-view-active">
     <header class="topbar">
       <div class="brand"><img src="esmvaltool-logo.png" alt="ESMValTool"><span class="brand-product">STUDIO</span></div>
       <div class="top-actions">
         <span id="connectionBadge" class="badge neutral">Offline editor</span>
         <button id="themeToggle" class="button ghost theme-toggle" type="button" aria-label="Switch to night mode" aria-pressed="false"><span aria-hidden="true">☾</span><span class="theme-label">Night</span></button>
         <button id="newRecipeButton" class="button subtle" type="button">+ New recipe</button>
-        <button id="openFile" class="button ghost">Open YAML</button>
-        <button id="saveFile" class="button primary" type="button" title="Save recipe (Ctrl/Cmd+S)">Save recipe</button>
+        <div class="open-recipe-control"><button id="openFile" class="button ghost" type="button">Open YAML</button><details id="openRecipeMenu"><summary aria-label="More ways to open YAML">▾</summary><div class="open-recipe-options"><button id="openRemoteRecipe" type="button">From Gadi…</button></div></details></div>
+        <button id="saveFile" class="button primary" type="button" title="Save recipe (Ctrl/Cmd+S)">Save recipe to file</button>
         <button id="runButton" class="button primary">Submit to Gadi <span>↗</span></button>
       </div>
     </header>
     <nav class="studio-nav" aria-label="Studio navigation">
-      <button class="studio-nav-item active" data-view="editor" aria-current="page" type="button">Recipes</button>
+      <button class="studio-nav-item active" data-view="gallery" aria-current="page" type="button">Recipes</button>
+      <button class="studio-nav-item" data-view="evaluations" type="button">Evaluation blocks</button>
       <button class="studio-nav-item" data-view="runs" type="button" hidden>Runs</button>
-      <button class="studio-nav-item" data-view="results" type="button" hidden>Results</button>
+      <button class="studio-nav-item" data-view="results" type="button" hidden>All results</button>
+      <button class="studio-nav-item" data-view="logs" type="button" hidden>All logs</button>
       <button id="monitorNavButton" class="studio-nav-item" data-view="monitor" type="button" hidden>Recipe monitor</button>
       <button id="studioSettingsButton" class="studio-nav-item studio-settings-button" type="button" aria-haspopup="dialog">Settings <span id="studioProjectLabel"></span></button>
     </nav>
@@ -32,7 +34,7 @@
       <button id="retryMonitorAccess" class="button subtle small-button" type="submit">Check monitor access</button>
     </form>
     <div id="recipeWorkspace" class="workspace">
-      <aside class="library panel">
+      <aside id="librarySidebar" class="library panel">
         <div class="panel-heading"><div><div class="eyebrow">EXPLORE</div><h2>Recipe library</h2></div><span id="recipeCount" class="count">0</span></div>
         <label class="search"><span>⌕</span><input id="recipeSearch" placeholder="Search recipes" autocomplete="off"></label>
         <label class="library-filter">Realm<select id="realmFilter" aria-label="Filter recipes by realm"><option value="">All realms</option></select></label>
@@ -45,21 +47,41 @@
         </details>
         <div id="activeLibraryFilters" class="active-library-filters" hidden></div>
         <button id="clearLibraryFilters" class="clear-library-filters" type="button" hidden>Clear filters</button>
-        <div id="recipeList" class="recipe-list"><p class="empty">Loading recipes…</p></div>
+        <div id="recipeList" class="recipe-list" hidden><p class="empty">Loading recipes…</p></div>
         <div class="sidebar-footer"><div class="status-dot"></div><span id="libraryStatus">Checking ESMValTool collection</span></div>
       </aside>
 
-      <main class="main panel">
-        <div class="document-bar">
-          <div class="document-head"><div class="eyebrow">WORKSPACE / RECIPE</div><h1 id="recipeTitle">Select a recipe</h1><p id="recipeDescription">Load a recipe from the library or open a local YAML file.</p></div>
-          <div class="document-controls"><span id="documentName" class="filename">No file</span><span id="dirtyMark" class="dirty" hidden>Unsaved</span><button id="saveRecipeAs" class="button ghost small-button" type="button" title="Save a copy (Ctrl/Cmd+Shift+S)">Save as…</button><button id="editYamlButton" class="button subtle small-button" type="button">Edit YAML</button></div>
+      <aside id="evaluationSidebar" class="library panel" hidden>
+        <div class="panel-heading"><div><div class="eyebrow">EVALUATION BLOCK</div><h2 id="blockSidebarName">Block recipes</h2></div><span id="blockRecipeCount" class="count"></span></div>
+        <label class="search"><span>⌕</span><input id="blockRecipeSearch" placeholder="Search this block" aria-label="Search recipes in this evaluation block" autocomplete="off"></label>
+        <div id="blockRecipeList" class="recipe-list"></div>
+      </aside>
+
+      <main id="recipeGallery" class="recipe-gallery panel" aria-labelledby="galleryTitle" aria-busy="true">
+        <div class="gallery-heading"><div><div class="eyebrow">ESMVALTOOL COLLECTION</div><h1 id="galleryTitle" tabindex="-1">Explore recipes</h1><p>Find an analysis. Open a recipe. Make it your own.</p></div><button id="resumeRecipe" class="button subtle" type="button" hidden>Continue editing →</button></div>
+        <p id="gallerySummary" class="gallery-summary" role="status"></p>
+        <div class="gallery-collections" role="group" aria-label="Recipe collection"><button class="button subtle small-button" data-collection="all" aria-pressed="true" type="button">All recipes</button><button class="button ghost small-button" data-collection="starters" aria-pressed="false" type="button">Start here</button><button class="button ghost small-button" data-collection="recent" aria-pressed="false" type="button">Recently used</button><button class="button ghost small-button" data-collection="favourites" aria-pressed="false" type="button">Favourites</button></div>
+        <div id="recipeCards" class="recipe-cards">
+          <div class="studio-loader" role="status"><div class="studio-loader-mark"><span class="studio-loader-ring" aria-hidden="true"></span><img src="esmvaltool-logo.png" alt="ESMValTool"></div><strong>Loading recipes…</strong><p>Preparing the recipe library and example figures.</p></div>
         </div>
-        <div class="tabs"><button class="tab active" data-tab="pipeline">Pipeline</button><button class="tab" data-tab="builder">Preprocessor builder</button><button class="tab" data-tab="yaml">YAML editor</button><button class="tab" data-tab="config">Configuration</button><span class="tab-spacer"></span><span id="validationStatus" class="validation-status">Ready</span></div>
+      </main>
+
+      <main id="recipeEditor" class="main panel" hidden>
+        <div class="document-bar">
+          <div class="document-head"><button id="recipeGalleryBack" class="gallery-back" data-view="gallery" type="button">← Recipe gallery</button><button id="evaluationRecipeBack" class="gallery-back" type="button" hidden>← Back to evaluation block</button><div class="eyebrow">WORKSPACE / RECIPE</div><h1 id="recipeTitle" tabindex="-1">Select a recipe</h1><span id="recipePath" class="recipe-path"></span><p id="recipeDescription">Load a recipe from the library or open a local YAML file.</p></div>
+          <div class="document-controls"><button id="toggleLibrary" class="button ghost small-button" type="button" aria-expanded="true">Hide library</button><button id="undoRecipe" class="button ghost small-button" type="button" disabled>Undo</button><button id="redoRecipe" class="button ghost small-button" type="button" disabled>Redo</button><span id="documentName" class="filename">No file</span><span id="dirtyMark" class="dirty" hidden>Unsaved</span><button id="saveRecipeAs" class="button ghost small-button" type="button" title="Save a copy (Ctrl/Cmd+Shift+S)">Save as…</button><button id="editYamlButton" class="button subtle small-button" type="button">Edit YAML</button></div>
+        </div>
+        <div id="evaluationRecipeContext" class="evaluation-recipe-context" hidden>
+          <p id="evaluationRecipeVersionNote" class="hint" role="status"></p><button id="evaluationCurrentRecipe" class="button ghost small-button" type="button" hidden>Open current block recipe</button>
+        </div>
+        <div id="pendingEdits" class="pending-edits" role="status" hidden></div>
+        <div class="tabs"><button class="tab" data-tab="results" type="button" hidden>Results</button><button class="tab active" data-tab="pipeline">Pipeline</button><button class="tab" data-tab="builder">Preprocessor builder</button><button class="tab" data-tab="yaml">YAML editor</button><button class="tab" data-tab="changes" type="button">Changes</button><button class="tab" data-tab="config">Configuration</button><button class="tab" data-tab="runs" type="button" hidden>Run history</button><button class="tab" data-tab="logs" type="button" hidden>Logs</button><span class="tab-spacer"></span><span id="validationStatus" class="validation-status">Ready</span></div>
         <section id="pipelineTab" class="tab-content active">
           <div id="recipeGuide" class="recipe-guide" hidden></div>
           <div id="recipeStory" class="recipe-story" hidden></div>
           <div class="overview" id="overview"></div>
           <div class="pipeline-header"><div><div class="eyebrow">RECIPE STRUCTURE</div><h2>Data to diagnostics</h2><p class="pipeline-tip">Select a card to trace its connections.</p></div><button id="validateButton" class="button subtle">Check structure</button></div>
+          <div class="pipeline-tools"><label><input id="connectedOnly" type="checkbox"> Show connected only</label><button id="resetLayout" class="button ghost small-button" type="button">Reset layout</button><span id="layoutStatus" role="status">Drag a card’s handle to arrange it. Layout does not change processing order.</span></div>
           <div id="pipeline" class="pipeline"><div class="empty-state">Choose a recipe to see its structure.</div></div>
           <div id="messages" class="messages"></div>
         </section>
@@ -70,6 +92,7 @@
           <div class="builder-layout"><div class="builder-left"><div class="builder-subhead">PROFILE STEPS <span id="builderStepCount"></span></div><div id="builderSteps" class="builder-steps"></div><div class="builder-subhead catalogue-head">ADD A BRICK</div><input id="brickSearch" class="brick-search" placeholder="Search steps, categories, descriptions"><div id="brickList" class="brick-list"></div></div><div id="brickDetails" class="brick-details"><div class="empty-state">Select a brick to see its documentation and parameters.</div></div></div>
         </section>
         <section id="yamlTab" class="tab-content yaml-tab"><div class="editor-header"><strong id="yamlFileName">recipe.yml</strong><span>Changes update the pipeline as you type</span><button id="viewPipeline" class="button subtle small-button" type="button">View pipeline →</button></div><div id="yamlFeedback" class="yaml-feedback" role="status" hidden></div><textarea id="yamlEditor" spellcheck="false" aria-label="Recipe YAML"></textarea></section>
+        <section id="changesTab" class="tab-content changes-tab"><h2>Recipe changes</h2><label>Compare the open recipe with <select id="recipeComparison"><option value="opened">Recipe when opened</option></select></label><button id="refreshRecipeChanges" class="button subtle small-button" type="button">Refresh comparison</button><p id="recipeChangesStatus" class="hint" role="status"></p><pre id="recipeChanges" aria-label="Recipe YAML differences"></pre></section>
         <section id="configTab" class="tab-content config-tab">
           <div class="config-heading"><div><div class="eyebrow">ESMVALTOOL SETTINGS</div><h2>Configuration</h2><p>Load layered YAML files to see their combined settings and where each value comes from.</p></div></div>
           <div class="config-import">
@@ -86,15 +109,60 @@
         </section>
       </main>
 
-      <aside class="inspector panel"><div class="panel-heading"><div><div class="eyebrow">INSPECT</div><h2>Details</h2></div></div><div id="inspectorContent" class="inspector-content"><div class="empty-state small">Select a profile, variable, or diagnostic in the pipeline.</div></div></aside>
+      <aside id="recipeInspector" class="inspector panel" hidden><div id="inspectorResize" role="separator" tabindex="0" aria-label="Resize details panel" aria-orientation="vertical" aria-valuemin="280" aria-valuemax="560" aria-valuenow="320"></div><div class="panel-heading"><div><div class="eyebrow">INSPECT</div><h2>Details</h2></div></div><div id="inspectorContent" class="inspector-content"><div class="empty-state small">Select a profile, variable, or diagnostic in the pipeline.</div></div></aside>
     </div>
+    <div id="recipeLoading" class="recipe-loading" hidden><div class="studio-loader" role="status"><div class="studio-loader-mark"><span class="studio-loader-ring" aria-hidden="true"></span><img src="esmvaltool-logo.png" alt="ESMValTool"></div><strong>Opening recipe…</strong><p>Loading the recipe and building its workspace.</p></div></div>
     <main id="studioGlobalView" class="studio-global panel" hidden>
-        <section id="runsTab" class="tab-content"><div class="runs-header"><div><div class="eyebrow">STUDIO / ALL RECIPES</div><h2>Runs</h2><p class="hint">Recent jobs across all recipes submitted from this Studio account.</p></div><button id="refreshJobs" class="button subtle">Refresh</button></div><div id="jobsList" class="jobs-list"><p class="empty">No jobs submitted yet.</p></div><div id="jobDetails" class="job-details" hidden><div class="job-details-head"><strong id="selectedJobTitle"></strong><div><button id="refreshLog" class="button subtle">Refresh run</button> <button id="cancelJob" class="button ghost" hidden>Cancel job</button></div></div><div id="selectedJobState" class="job-state"></div><div class="log-grid"><div><label>Output</label><pre id="stdoutLog"></pre></div><div><label>Errors</label><pre id="stderrLog"></pre></div></div>
-          <button id="viewResults" class="button primary" type="button">View results →</button>
-        </div></section>
+        <section id="evaluationsTab" class="tab-content evaluations-tab">
+          <div class="runs-header"><div><div class="eyebrow">REUSABLE EVALUATIONS</div><h2>Evaluation blocks</h2><p class="hint">Build a recipe collection, add an input dataset, and track the results together.</p></div><div class="evaluation-actions"><button id="evaluationRelease" class="button subtle" type="button">Release test</button><button id="evaluationNew" class="button primary" type="button">+ New block</button></div></div>
+          <p id="evaluationStatus" class="hint" role="status"></p>
+          <div class="evaluation-layout">
+            <aside class="evaluation-sidebar"><h3>Saved blocks</h3><div id="evaluationBlocks"></div><p class="hint">Saved for your Studio account across sessions.</p></aside>
+            <div class="evaluation-content">
+              <div class="evaluation-tabs"><button id="evaluationGalleryTab" class="button subtle" type="button" aria-pressed="false">Recipes</button><button id="evaluationDefinitionTab" class="button subtle" type="button" aria-pressed="true">Definition</button><button id="evaluationRunsTab" class="button ghost" type="button" aria-pressed="false">Runs &amp; results</button></div>
+              <section id="evaluationGalleryPanel" hidden><div class="evaluation-actions"><input id="evaluationGallerySearch" type="search" aria-label="Search recipes in this block" placeholder="Search this block"><button id="evaluationEditSelection" class="button subtle small-button" type="button">Edit selection</button></div><p id="evaluationGallerySummary" class="hint" role="status"></p><div id="evaluationRecipeGallery" class="recipe-cards evaluation-recipe-gallery"></div></section>
+              <form id="evaluationForm">
+                <div class="form-grid">
+                  <label>Block name<input id="evaluationName" required maxlength="120" placeholder="e.g. Ocean evaluation"></label>
+                  <label>Release / version label <span class="optional">optional</span><input id="evaluationReleaseLabel" maxlength="120" placeholder="e.g. ESMValTool 2.15"></label>
+                  <label class="wide">Description<textarea id="evaluationDescription" rows="2" maxlength="2000" placeholder="What this evaluation checks"></textarea></label>
+                </div>
+                <section class="evaluation-section"><h3>1. Choose recipes</h3><p class="hint">Release tests use every path in the currently loaded library. Choose the matching runtime when reviewing a run.</p><div class="evaluation-actions"><input id="evaluationRecipeSearch" type="search" aria-label="Find recipes for this block" placeholder="Search titles or paths"><button id="evaluationSelectMatching" class="button subtle small-button" type="button">Select matching</button><button id="evaluationClearRecipes" class="button ghost small-button" type="button">Clear selection</button></div><label class="evaluation-checkbox"><input id="evaluationIncludeCopies" type="checkbox"> Show copied library paths</label><p id="evaluationSelectionCount" class="hint" role="status"></p><div id="evaluationRecipeChoices" class="recipe-cards evaluation-recipe-gallery evaluation-recipe-choices"></div></section>
+                <section class="evaluation-section"><h3>2. Add a dataset <span class="optional">optional</span></h3><label class="evaluation-checkbox"><input id="evaluationAddDataset" type="checkbox"> Add this dataset alongside existing inputs in every recipe</label><div id="evaluationDatasetFields" hidden><label>Dataset facets (YAML)<textarea id="evaluationDataset" rows="7" spellcheck="false" placeholder="project: CMIP6&#10;dataset: ACCESS-ESM1-5&#10;exp: historical&#10;ensemble: r1i1p1f1&#10;grid: gn&#10;start_year: 1980&#10;end_year: 2014"></textarea></label><p class="hint">Provide dataset and project, plus the facets needed for your data. Existing model and reference datasets are retained. Library files are never edited.</p></div><div class="evaluation-actions"><select id="evaluationPreviewRecipe" aria-label="Recipe to preview"></select><button id="evaluationPreview" class="button subtle small-button" type="button">Preview recipe YAML</button></div><details id="evaluationPreviewDetails" hidden><summary>Prepared recipe</summary><pre id="evaluationPreviewYaml"></pre></details></section>
+                <section class="evaluation-section"><h3>3. Choose where outputs go</h3><div class="form-grid"><label>Visibility<select id="evaluationVisibility"><option value="private">Private — owner only</option><option value="shared">Shared — Unix group can read</option></select></label><label id="evaluationGroupLabel" hidden>Unix group<input id="evaluationGroup" placeholder="e.g. xp65" maxlength="64"></label><label class="wide">Destination directory on Gadi<input id="evaluationOutputDir" required placeholder="/scratch/PROJECT/USER/evaluations"></label></div><p id="evaluationOutputHint" class="hint"></p><p class="hint">Each recipe gets its own run directory with logs, recipe YAML, and output/. Include this filesystem in ARE Storage.</p></section>
+                <div class="evaluation-actions"><button id="evaluationSave" class="button primary" type="submit">Save block</button><button id="evaluationRun" class="button subtle" type="button">Save &amp; review run…</button><button id="evaluationDuplicate" class="button ghost" type="button">Duplicate block</button></div><p id="evaluationRunAccess" class="hint"></p>
+              </form>
+              <section id="evaluationHistoryPanel" hidden>
+                <div class="evaluation-actions"><label>Evaluation run<select id="evaluationHistory"></select></label><button id="evaluationReloadHistory" class="button subtle small-button" type="button">Reload history</button><button id="evaluationRunAgain" class="button primary" type="button">New run…</button></div>
+                <div id="evaluationRunDetails" hidden><p id="evaluationRunContext" class="hint"></p><div id="evaluationRunCounts" class="evaluation-counts"></div><div class="evaluation-actions"><button id="evaluationCheckRemaining" class="button subtle small-button" type="button">Check remaining recipes</button><button id="evaluationQueueReady" class="button primary" type="button">Queue ready recipes</button><button id="evaluationStopQueue" class="button subtle small-button" type="button" hidden>Stop further submissions</button><button id="evaluationRefreshAll" class="button subtle small-button" type="button">Refresh all statuses</button><button id="evaluationExport" class="button ghost small-button" type="button">Export report JSON</button></div><p id="evaluationProgress" class="hint" role="status"></p><div class="evaluation-actions"><label>Show<select id="evaluationResultFilter"><option value="">All results</option><option value="passed">Passed</option><option value="failed">Failed</option><option value="blocked">Blocked before submission</option><option value="active">Active PBS jobs</option><option value="ready">Ready to queue</option><option value="not_run">Not checked</option><option value="unknown">Unknown status</option><option value="submission_unknown">Submission uncertain</option><option value="cancelled">Cancelled</option></select></label></div><div class="evaluation-actions evaluation-result-views" role="group" aria-label="Results display"><button id="evaluationResultsGallery" class="button subtle small-button" type="button" aria-pressed="true">Gallery</button><button id="evaluationResultsTable" class="button ghost small-button" type="button" aria-pressed="false">Table</button></div><div id="evaluationRunGallery" class="recipe-cards evaluation-recipe-gallery"></div><div id="evaluationResultTable" class="monitor-table-wrap" hidden><table class="monitor-table evaluation-results"><thead><tr><th>Recipe</th><th>Result</th><th>Details</th><th>Open</th></tr></thead><tbody id="evaluationResultRows"></tbody></table></div><div class="monitor-pagination"><button id="evaluationResultsPrevious" class="button subtle small-button" type="button">Previous</button><span id="evaluationResultsPage"></span><button id="evaluationResultsNext" class="button subtle small-button" type="button">Next</button></div><p class="hint">Passed means ESMValTool exited with code 0; it does not establish scientific correctness. Statuses are saved PBS observations. Shared files can be read by the selected group on Gadi; Studio run history remains account-specific.</p></div>
+              </section>
+            </div>
+          </div>
+        </section>
+        <section id="runsTab" class="tab-content run-history-tab">
+          <div class="runs-header"><div><div class="eyebrow run-scope-label">STUDIO / ALL RECIPES</div><h2>Run history</h2><p id="runsDescription" class="hint">Previous PBS runs, newest first.</p></div><button id="refreshJobs" class="button subtle" type="button">Refresh runs</button></div>
+          <p id="jobsStatus" class="hint" role="status"></p>
+          <div id="jobsList" class="jobs-list"><p class="empty">No jobs submitted yet.</p></div>
+          <div class="run-pagination"><button id="jobsPrevious" class="button subtle small-button" type="button" disabled>Newer runs</button><span id="jobsPage" role="status"></span><button id="jobsNext" class="button subtle small-button" type="button" disabled>Older runs</button></div>
+          <p id="runHistoryNote" class="hint"></p>
+        </section>
+        <section id="logsTab" class="tab-content logs-tab">
+          <div class="runs-header"><div><div class="eyebrow run-scope-label">STUDIO / ALL RECIPES</div><h2>Run logs</h2><p class="hint">Standard output and standard error from the selected PBS run.</p></div><button id="refreshLog" class="button subtle" type="button">Refresh logs</button></div>
+          <div class="results-toolbar"><label><span id="logsRunLabel">Run</span><select id="logsRun"><option value="">Select a run</option></select></label><button class="button ghost" data-run-tab="runs" type="button">Browse run history</button></div>
+          <p id="logsEmpty" class="empty" role="status">Select a run to view its logs.</p>
+          <div id="jobDetails" class="job-details" hidden>
+            <div class="job-details-head"><strong id="selectedJobTitle"></strong><button id="cancelJob" class="button ghost" type="button" hidden>Cancel job</button></div>
+            <div id="selectedJobState" class="job-state" role="status"></div>
+            <p id="logRefreshStatus" class="hint" role="status"></p>
+            <label class="log-follow"><input id="followLogs" type="checkbox" checked> Follow latest output</label>
+            <div class="log-grid"><section><h3>Standard output <span>stdout</span></h3><pre id="stdoutLog" tabindex="0" aria-label="Standard output"></pre></section><section><h3>Standard error <span>stderr</span></h3><pre id="stderrLog" tabindex="0" aria-label="Standard error"></pre></section></div>
+            <button id="viewResults" class="button primary" type="button">View results →</button>
+          </div>
+        </section>
         <section id="resultsTab" class="tab-content results-tab">
-          <div class="runs-header"><div><div class="eyebrow">STUDIO / OUTPUTS</div><h2>Results</h2><p class="hint">Explore the ESMValTool report, figures and data from each run.</p></div><button id="refreshResults" class="button subtle" type="button">Refresh results</button></div>
-          <div class="results-toolbar"><label>Run<select id="resultsRun"><option value="">Select a run</option></select></label><button id="resultsLogs" class="button ghost" type="button" disabled>View run logs</button></div>
+          <div class="runs-header"><div><div class="eyebrow run-scope-label">STUDIO / ALL RECIPES</div><h2>Results</h2><p class="hint">Explore the report, figures and data from the selected run.</p></div><button id="refreshResults" class="button subtle" type="button">Refresh results</button></div>
+          <div class="results-toolbar"><label><span id="resultsRunLabel">Run</span><select id="resultsRun"><option value="">Select a run</option></select></label><button class="button ghost" data-run-tab="runs" type="button">Browse run history</button><button id="resultsLogs" class="button ghost" type="button" disabled>View run logs</button></div>
+          <p id="resultsRunStatus" class="hint" role="status"></p>
           <div class="results-modes" role="group" aria-label="Results view"><button id="reportMode" class="button subtle" type="button" aria-pressed="true">Report</button><button id="filesMode" class="button subtle" type="button" aria-pressed="false">Files</button></div>
           <section id="resultReport" class="result-report" aria-label="ESMValTool report">
             <div id="reportToolbar" class="report-toolbar" hidden><label>HTML report<select id="reportSelect"></select></label><button id="reportHome" class="button subtle small-button" type="button">Report home</button><a id="openReport" class="button subtle small-button" target="_blank" rel="noopener noreferrer">Open in new tab ↗</a></div>
@@ -153,13 +221,13 @@
             <label class="wide">Author<input name="author" required placeholder="Your name or ESMValTool author ID"></label>
             <label class="wide">Filename<input name="filename" required pattern="recipe_[A-Za-z0-9_-]+\.ya?ml" placeholder="recipe_global_temperature.yml"></label>
           </div></section>
-          <section class="recipe-form-section"><div class="recipe-form-heading"><span>02</span><div><h3>Choose input data</h3><p>Add one starting dataset. You can add more in the pipeline.</p></div></div><div class="esgf-wizard-search"></div><div class="form-grid">
+          <section class="recipe-form-section"><div class="recipe-form-heading"><span>02</span><div><h3>Choose input data</h3><p>Add one starting dataset. You can add more in the pipeline.</p></div></div><div class="dataset-source-choice"></div><fieldset class="dataset-manual"><div class="esgf-wizard-search"></div><div class="form-grid">
             <label>Dataset<input name="dataset" required placeholder="e.g. ACCESS-ESM1-5"></label>
             <label>Project<input name="project" required placeholder="e.g. CMIP6"></label>
             <label>Experiment <span class="optional">optional</span><input name="exp" placeholder="e.g. historical"></label>
             <label>Ensemble <span class="optional">optional</span><input name="ensemble" placeholder="e.g. r1i1p1f1"></label>
             <label>Grid <span class="optional">optional</span><input name="grid" placeholder="e.g. gn"></label>
-          </div></section>
+          </div></fieldset><div class="dataset-native" hidden></div></section>
           <section class="recipe-form-section"><div class="recipe-form-heading"><span>03</span><div><h3>Set up analysis</h3><p>Start with one diagnostic and climate variable.</p></div></div><div class="form-grid">
             <label>Diagnostic name<input name="diagnostic" required pattern="[A-Za-z][A-Za-z0-9_-]*" value="analysis"></label>
             <label>Realm<select name="realm"><option value="">Unspecified</option><option value="atmos">Atmosphere</option><option value="ocean">Ocean</option><option value="land">Land</option><option value="seaIce">Sea ice</option><option value="atmosChem">Atmospheric chemistry</option><option value="ocnBgchem">Ocean biogeochemistry</option></select></label>
@@ -176,23 +244,43 @@
       </form>
     </div>
   </div>
+  <div id="remoteRecipeModal" class="modal-backdrop" hidden>
+    <form id="remoteRecipeForm" class="modal" role="dialog" aria-modal="true" aria-labelledby="remoteRecipeTitle">
+      <div class="modal-header"><div><div class="eyebrow">OPEN YAML</div><h2 id="remoteRecipeTitle">Open from Gadi</h2></div><button id="closeRemoteRecipe" class="icon-button" type="button" aria-label="Close open recipe">×</button></div>
+      <div class="modal-body">
+        <p id="remoteRecipeConnection" class="hint"></p><button id="remoteRecipeSettings" type="button" class="button ghost small-button">Connection settings</button>
+        <div class="form-grid">
+          <label class="wide">Recipe path<input id="remoteRecipePath" required placeholder="/path/to/recipe.yml"></label>
+          <label class="wide">Custom script base directory <span class="optional">optional</span><input id="remoteScriptRoot" placeholder="Defaults to the recipe’s directory"></label>
+        </div>
+        <p class="hint">Open an editable copy. For custom diagnostics, use the directory the original workflow ran from. Installed ESMValTool scripts keep their usual names.</p>
+        <p id="remoteRecipeStatus" class="hint" role="status"></p>
+      </div>
+      <div class="modal-footer"><button id="cancelRemoteRecipe" type="button" class="button ghost">Cancel</button><button id="loadRemoteRecipe" type="submit" class="button primary">Open recipe</button></div>
+    </form>
+  </div>
   <div id="runModal" class="modal-backdrop" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="runTitle">
       <div class="modal-header"><div><div class="eyebrow">PBS SUBMISSION</div><h2 id="runTitle">Run on Gadi</h2></div><button id="closeModal" class="icon-button" aria-label="Close">×</button></div>
       <div class="modal-body">
         <section id="batchReview" class="batch-review" hidden>
-          <p id="batchSummary"></p><p class="hint">One PBS job per recipe, using the library YAML and the settings below. Editor drafts are not included. Keep this tab open until submission finishes.</p>
+          <p id="batchSummary"></p><p id="batchHint" class="hint">One PBS job per recipe, using the library YAML and the settings below. Editor drafts are not included. Keep this tab open until submission finishes.</p>
           <div id="batchRecipes" class="batch-recipes" aria-label="Batch recipe checks"></div>
           <p id="batchProgress" role="status"></p>
         </section>
         <div class="form-grid">
+          <div class="wide resource-history">
+            <label><input id="useResourceHistory" type="checkbox" checked> Pre-fill from recipe run history</label>
+            <p id="resourceHistoryStatus" class="hint" role="status"></p>
+            <details><summary>Resource evidence and estimates</summary><div id="resourceHistoryDetails" class="hint"></div></details>
+          </div>
           <label>SSH host <input id="host" value="gadi.nci.org.au" autocomplete="off"></label>
           <label>NCI username <span class="optional">optional</span><input id="username" autocomplete="username" placeholder="From SSH config if blank"></label>
           <label>Compute project <input id="project" placeholder="e.g. ab12" aria-describedby="projectHint"></label>
           <label>Queue <select id="queue"><option>normal</option><option>express</option><option>normalbw</option><option>expressbw</option></select></label>
           <label>Walltime <input id="walltime" value="00:20:00" placeholder="HH:MM:SS"></label>
           <label>CPUs <input id="ncpus" type="number" min="1" max="48" value="1"></label>
-          <label>Memory (GB) <input id="memory_gb" type="number" min="1" value="4"></label>
+          <label>Memory (GB) <input id="memory_gb" type="number" min="1" max="192" value="4"></label>
           <label>Jobfs (GB) <input id="jobfs_gb" type="number" min="1" value="10"></label>
           <label>Storage <input id="storage" placeholder="scratch/ab12+gdata/ab12"></label>
           <label class="wide">Working directory on Gadi <input id="work_dir" placeholder="/scratch/PROJECT/USER/esmval-gui-jobs"></label>
@@ -201,6 +289,7 @@
           <label class="wide">Environment setup command <input id="setup_command" placeholder="Optional: source /path/to/activate"></label>
           <label class="wide">ESMValTool config directory <input id="config_dir" placeholder="Optional absolute path"></label>
           <label class="wide">ESMValTool config file <input id="config_file" placeholder="Optional legacy config-user.yml path"></label>
+          <label class="wide">MOPPy source directory <span class="optional">native ACCESS, optional if installed</span><input id="moppy_source" placeholder="/path/to/ACCESS-MOPPy/src"></label>
         </div>
         <p id="projectHint" class="hint">Compute project is shared across single runs and batches. <button id="runSettingsButton" class="button ghost small-button" type="button">Studio settings</button></p>
         <p id="executionHint" class="ssh-hint">Use gadi.nci.org.au or an SSH alias. Leave the username blank to use your SSH config.</p>
@@ -219,6 +308,18 @@
       <div class="modal-body">
         <div class="form-grid"><label class="wide">Default Gadi compute project<input id="defaultComputeProject" placeholder="e.g. ab12" pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,31}" maxlength="32" aria-describedby="defaultProjectHint"></label></div>
         <p id="defaultProjectHint" class="hint">Charges single-recipe runs, selected recipes, and Run all to this project. You must have access to the project on Gadi. Leave blank to detect your default when checking the Gadi connection.</p>
+        <details id="dataRuntimeSettings" class="data-runtime-settings"><summary>Data and runtime</summary>
+          <div class="form-grid">
+            <label>SSH host<input id="defaultHost" autocomplete="off" required></label>
+            <label>NCI username <span class="optional">optional</span><input id="defaultUsername" autocomplete="username"></label>
+            <label class="wide">ESMValTool configuration directory<input id="defaultConfigDir" placeholder="/path/to/config"></label>
+            <label class="wide">Analysis3 module <span class="optional">blank for custom environment</span><input id="defaultModule" placeholder="e.g. conda/analysis3-26.10"></label>
+            <label class="wide">ESMValTool executable<input id="defaultExecutable" required></label>
+            <label class="wide">Custom environment setup<input id="defaultSetup" placeholder="Used when Analysis3 module is blank"></label>
+            <label class="wide">MOPPy source directory <span class="optional">optional if installed</span><input id="defaultMoppy" placeholder="/path/to/ACCESS-MOPPy/src"></label>
+          </div>
+          <p class="hint">Dataset discovery and submission use these settings. For native ACCESS runs, select a configuration containing the prepared MOPPy manifest.</p>
+        </details>
         <p class="hint">Saved in this browser for this Studio URL. Changes apply to future submissions. Working directory and storage are configured separately in the run review.</p>
         <p id="settingsError" class="remote-error" role="alert" hidden></p>
       </div>
@@ -234,6 +335,9 @@
     </div>
   </div>
   <input id="fileInput" type="file" accept=".yml,.yaml,text/yaml" hidden>
-  <script src="app.js?v=studio-are-access-1" defer></script>
+  <script src="native.js?v=studio-workspace-3" defer></script>
+  <script src="workspace.js?v=studio-recipe-results-1" defer></script>
+  <script src="app.js?v=studio-recipe-results-1" defer></script>
+  <script src="evaluations.js?v=studio-recipe-results-1" defer></script>
 </body>
 </html>

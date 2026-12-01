@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import io
 import json
 import os
@@ -275,17 +276,26 @@ def available_recipe_root() -> Path | None:
 
 
 @lru_cache(maxsize=512)
-def _library_facets(path: Path, mtime_ns: int, size: int) -> dict[str, tuple[str, ...]]:
-    """Index declared data facets and realms from one bounded recipe read."""
-    empty = {key: () for key in ("realms", "projects", "datasets", "variables")}
+def _library_metadata(path: Path, mtime_ns: int, size: int) -> dict:
+    """Index the title and declared data facets from one bounded recipe read."""
+    empty = {key: [] for key in ("realms", "projects", "datasets", "variables")}
+    fallback_title = path.stem.removeprefix("recipe_").replace("_", " ")
+    fallback = {**empty, "title": fallback_title, "description": "", "content_sha256": None}
     if size > MAX_RECIPE_BYTES:
-        return empty
+        return fallback
     try:
-        recipe = pyyaml.safe_load(path.read_text(encoding="utf-8"))
+        source = path.read_bytes()
+        fallback["content_sha256"] = hashlib.sha256(source).hexdigest()
+        recipe = pyyaml.safe_load(source.decode("utf-8"))
     except (OSError, UnicodeError, pyyaml.YAMLError):
-        return empty
+        return fallback
     if not isinstance(recipe, dict):
-        return empty
+        return fallback
+    documentation = recipe.get("documentation")
+    title = documentation.get("title") if isinstance(documentation, dict) else None
+    title = " ".join(title.split()) if isinstance(title, str) and title.strip() else fallback_title
+    description = documentation.get("description", "") if isinstance(documentation, dict) else ""
+    description = " ".join(description.split())[:600] if isinstance(description, str) else ""
     diagnostics = recipe.get("diagnostics") if isinstance(recipe, dict) else None
     diagnostics = diagnostics if isinstance(diagnostics, dict) else {}
     facets = {key: set() for key in empty}
@@ -330,10 +340,11 @@ def _library_facets(path: Path, mtime_ns: int, size: int) -> dict[str, tuple[str
                 name = key
             if isinstance(name, str) and name.strip():
                 facets["variables"].add(name.strip())
-    return {key: tuple(sorted(values, key=str.casefold)) for key, values in facets.items()}
+    return {"title": title, "description": description, "content_sha256": fallback["content_sha256"],
+            **{key: sorted(values, key=str.casefold) for key, values in facets.items()}}
 
 
-def list_recipes(root: Path, query: str = "") -> list[dict]:
+def list_recipes(root: Path, query: str = "", *, include_gallery: bool = False) -> list[dict]:
     query = query.casefold().strip()
     items = []
     for path in sorted(root.rglob("recipe_*.yml")):
@@ -341,10 +352,15 @@ def list_recipes(root: Path, query: str = "") -> list[dict]:
         if query not in relative.casefold():
             continue
         stat = path.stat()
-        facets = _library_facets(path, stat.st_mtime_ns, stat.st_size)
-        items.append({"path": relative, "name": path.name,
-                      "group": path.parent.relative_to(root).as_posix(),
-                      **{key: list(values) for key, values in facets.items()}})
+        metadata = _library_metadata(path, stat.st_mtime_ns, stat.st_size)
+        item = {"path": relative, "name": path.name,
+                "group": path.parent.relative_to(root).as_posix(), **metadata}
+        if include_gallery:
+            try:
+                item["figure"] = library_recipe_info(root, relative)["figure"]
+            except (OSError, ValueError):
+                item["figure"] = None
+        items.append(item)
     return items
 
 
@@ -443,11 +459,15 @@ def _overview_from_page(content: str, recipe_name: str, exact: bool) -> str:
 def library_recipe_info(root: Path, relative: str) -> dict:
     # Validate the source path before using it in links or documentation lookup.
     read_library_recipe(root, relative)
+    return _recipe_documentation(documentation_root(root), relative).copy()
+
+
+@lru_cache(maxsize=512)
+def _recipe_documentation(docs_root: Path | None, relative: str) -> dict:
     name = Path(relative).name.lower()
     info = {"source_path": "esmvaltool/recipes/" + relative,
             "source_url": "https://github.com/ESMValGroup/ESMValTool/blob/main/esmvaltool/recipes/" + "/".join(quote(part, safe="") for part in Path(relative).parts),
             "docs_url": "", "overview": "", "figure": None}
-    docs_root = documentation_root(root)
     if docs_root is None:
         return info
     pages = _documentation_pages(docs_root)
@@ -717,11 +737,13 @@ def create_profile(source: str, name: str) -> str:
 def build_recipe(*, title: str, description: str, author: str, filename: str, dataset: str, project: str,
                  exp: str = "", ensemble: str = "", grid: str = "", diagnostic: str,
                  variable: str, short_name: str = "", mip: str = "Amon", realm: str = "",
-                 script_name: str = "", script_path: str = "") -> str:
+                 script_name: str = "", script_path: str = "", version: str = "",
+                 frequency: str = "", timerange: str = "") -> str:
     """Create a small, editable recipe without borrowing from an existing recipe."""
     title, description, author, filename = title.strip(), description.strip(), author.strip(), filename.strip()
     dataset, project, exp = dataset.strip(), project.strip(), exp.strip()
     ensemble, grid = ensemble.strip(), grid.strip()
+    version, frequency, timerange = version.strip(), frequency.strip(), timerange.strip()
     diagnostic, variable, short_name = diagnostic.strip(), variable.strip(), short_name.strip()
     mip, realm, script_name, script_path = mip.strip(), realm.strip(), script_name.strip(), script_path.strip()
     if not title or len(title) > 160 or not description or not author or any(char in author for char in "\r\n"):
@@ -742,14 +764,15 @@ def build_recipe(*, title: str, description: str, author: str, filename: str, da
         raise ValueError("Choose a supported realm")
     if script_path and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", script_name or "plot"):
         raise ValueError("Enter a valid script name")
-    for value in (dataset, project, exp, ensemble, grid, script_path):
+    for value in (dataset, project, exp, ensemble, grid, script_path, version, frequency, timerange):
         if any(character in value for character in "\r\n"):
             raise ValueError("Dataset and script settings must be single-line values")
 
     recipe = CommentedMap()
     recipe["documentation"] = CommentedMap({"title": title, "description": description, "authors": [author]})
     entry = CommentedMap({"dataset": dataset, "project": project})
-    for key, value in (("exp", exp), ("ensemble", ensemble), ("grid", grid)):
+    for key, value in (("exp", exp), ("ensemble", ensemble), ("grid", grid),
+                       ("version", version), ("frequency", frequency), ("timerange", timerange)):
         if value:
             entry[key] = value
     recipe["datasets"] = [entry]

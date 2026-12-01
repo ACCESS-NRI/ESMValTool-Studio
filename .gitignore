@@ -8,3 +8,6 @@ __pycache__/
 .env
 .env.*
 GADI_SMOKE_TEST.md
+.presentation-build/
+.video-build/
+output/

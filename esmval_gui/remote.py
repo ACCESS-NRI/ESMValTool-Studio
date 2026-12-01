@@ -11,6 +11,7 @@ import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -72,7 +73,7 @@ class RemoteSettings(BaseModel):
     project: str = ""
     queue: str = "normal"
     ncpus: int = Field(default=1, ge=1, le=48)
-    memory_gb: int = Field(default=4, ge=1, le=190)
+    memory_gb: int = Field(default=4, ge=1, le=192)
     walltime: str = "00:20:00"
     jobfs_gb: int = Field(default=10, ge=1, le=400)
     storage: str = ""
@@ -82,6 +83,9 @@ class RemoteSettings(BaseModel):
     analysis3_module: str = ""
     config_dir: str = ""
     config_file: str = ""
+    moppy_source: str = ""
+    output_visibility: Literal['private', 'shared'] = 'private'
+    output_group: str = ''
 
     @model_validator(mode="after")
     def selected_runtime(self):
@@ -89,6 +93,13 @@ class RemoteSettings(BaseModel):
             self.setup_command = analysis3_setup(self.analysis3_module)
             self.esmvaltool_command = "esmvaltool"
         return self
+
+    @field_validator('output_group')
+    @classmethod
+    def validate_output_group(cls, value):
+        if value and not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}', value):
+            raise ValueError('Use a valid Unix group name')
+        return value
 
     @field_validator("host")
     @classmethod
@@ -137,7 +148,7 @@ class RemoteSettings(BaseModel):
             raise ValueError("Use storage like gdata/ab12+scratch/ab12")
         return value
 
-    @field_validator("work_dir", "config_dir", "config_file")
+    @field_validator("work_dir", "config_dir", "config_file", "moppy_source")
     @classmethod
     def validate_path(cls, value: str) -> str:
         if value and (not value.startswith("/") or not COMMAND_RE.fullmatch(value) or ".." in value.split("/")):
@@ -170,6 +181,33 @@ def validate_resources(settings: RemoteSettings) -> None:
         raise ValueError("For a 1 CPU job, request at most 32 GB or increase CPUs")
     if settings.config_dir and settings.config_file:
         raise ValueError("Choose either a config directory or a config file")
+    if settings.output_visibility == 'shared' and not settings.output_group:
+        raise ValueError('Shared outputs require a Unix group')
+
+
+def shared_output_checks(settings: RemoteSettings) -> list[dict]:
+    if settings.output_visibility != 'shared':
+        return []
+    try:
+        if execution_mode() != 'local':
+            raise ValueError('Shared evaluation outputs require an ARE session')
+        import grp
+        group = grp.getgrnam(settings.output_group)
+        if group.gr_gid not in {*os.getgroups(), os.getegid()}:
+            raise ValueError(f'You are not a member of {settings.output_group}')
+        destination = Path(settings.work_dir).resolve()
+        if not destination.is_dir() or not os.access(destination, os.W_OK | os.X_OK):
+            raise ValueError('Choose an existing shared destination directory that you can write to')
+        for path in (destination, *destination.parents):
+            mode = path.stat()
+            required = 0o5 if path == destination else 0o1
+            permissions = required << 3 if mode.st_gid == group.gr_gid else required
+            if mode.st_mode & permissions != permissions:
+                raise ValueError(f'{settings.output_group} cannot browse {path}; choose an accessible project directory')
+        return [{'level': 'ok', 'label': 'Shared outputs',
+                 'detail': f'New run directories will be readable by {settings.output_group} under {destination}'}]
+    except (KeyError, OSError, ValueError) as exc:
+        return [{'level': 'error', 'label': 'Shared outputs', 'detail': str(exc)}]
 
 
 def check_local_paths(settings: RemoteSettings) -> list[dict]:
@@ -189,7 +227,17 @@ def check_local_paths(settings: RemoteSettings) -> list[dict]:
     writable = parent.is_dir() and os.access(parent, os.W_OK | os.X_OK)
     checks.append({"level": "ok" if writable else "error", "label": "Working directory",
                    "detail": f"Can create runs under {work}" if writable else f"Cannot write under {work}. Check the path, ARE Storage mounts and permissions."})
+    checks.extend(shared_output_checks(settings))
     return checks
+
+
+def runtime_setup(settings: RemoteSettings) -> str:
+    """Use the same optional MOPPy checkout for checks and PBS execution."""
+    parts = [settings.setup_command] if settings.setup_command else []
+    if settings.moppy_source:
+        parts += [f'export PYTHONPATH={shlex.quote(settings.moppy_source)}${{PYTHONPATH:+:$PYTHONPATH}}',
+                  'export ACCESS_MOPPY_DISABLE_UPDATE_CHECK=1 PYTHONDONTWRITEBYTECODE=1']
+    return "; ".join(parts)
 
 
 def script_for(settings: RemoteSettings, recipe_path: str, remote_dir: str) -> str:
@@ -208,7 +256,7 @@ def script_for(settings: RemoteSettings, recipe_path: str, remote_dir: str) -> s
     storage = list(filter(None, settings.storage.split("+")))
     if settings.analysis3_module and "gdata/xp65" not in storage:
         storage.append("gdata/xp65")
-    for path in (remote_dir, settings.esmvaltool_command, settings.config_file, settings.config_dir):
+    for path in (remote_dir, settings.esmvaltool_command, settings.config_file, settings.config_dir, settings.moppy_source):
         match = re.match(r"^/(g/data|scratch)/([A-Za-z0-9_-]+)(?:/|$)", path)
         if match:
             item = f"{'gdata' if match[1] == 'g/data' else 'scratch'}/{match[2]}"
@@ -221,14 +269,17 @@ def script_for(settings: RemoteSettings, recipe_path: str, remote_dir: str) -> s
         f"#PBS -e {remote_dir}/pbs-stderr.txt",
         "set -euo pipefail",
         f"cd {shlex.quote(remote_dir)}",
-        "umask 077",
+        "umask 027" if settings.output_visibility == 'shared' else "umask 077",
         "exec > stdout.txt 2> stderr.txt",
         "trap 'studio_exit=$?; printf \"%s\\n\" \"$studio_exit\" > .studio-exit-code.tmp; mv .studio-exit-code.tmp .studio-exit-code' EXIT",
         "mkdir -p output",
         f"export OMP_NUM_THREADS={settings.ncpus}",
     ]
-    if settings.setup_command:
-        lines.append(settings.setup_command)
+    if runtime_setup(settings):
+        lines.append(runtime_setup(settings))
+    # Environment setup scripts may change the mask. Apply the chosen visibility
+    # again before the diagnostic creates files in its isolated run directory.
+    lines.append('umask 027' if settings.output_visibility == 'shared' else 'umask 077')
     if settings.config_dir:
         lines.append(f"export ESMVALTOOL_CONFIG_DIR={shlex.quote(settings.config_dir)}")
     command = shlex.quote(settings.esmvaltool_command)
@@ -386,8 +437,8 @@ def inspect_scripts(host: str, executable: str, paths: list[str], setup: str = "
     """Inspect installed scripts and preprocessor API without starting a job."""
     if not executable.startswith("/") or not COMMAND_RE.fullmatch(executable):
         raise ValueError("An absolute ESMValTool executable is needed to check installed scripts")
-    if any(path.startswith("/") or ".." in path.split("/") for path in paths):
-        raise ValueError("Installed script checks require relative paths")
+    if any(".." in path.split("/") or any(ch in path for ch in "\0\r\n") for path in paths):
+        raise ValueError("Invalid diagnostic script path")
     if any(ch in setup for ch in "\r\n\0"):
         raise ValueError("Invalid setup command")
     python = str(Path(executable).parent / "python")
@@ -401,20 +452,38 @@ def inspect_scripts(host: str, executable: str, paths: list[str], setup: str = "
 
 
 def submit(settings: RemoteSettings, recipe: str, state_dir: Path, title: str = "recipe.yml",
-           *, recipe_path: str | None = None) -> dict:
+           *, recipe_path: str | None = None, run_id: str | None = None,
+           evaluation_id: str | None = None, evaluation_block_id: str | None = None) -> dict:
     validate_resources(settings)
+    from . import native
+    if native.has_native(recipe):
+        listing = native.inventory(settings, projects={f.get("project") for _, f in native.requests(recipe) if native.is_native(f)})
+        errors = [item["detail"] for item in native.check_requests(recipe, listing) if item["level"] == "error"]
+        if errors:
+            raise ValueError("Native input check failed: " + "; ".join(errors))
+        missing_storage = set(listing["storage"]) - set(settings.storage.split("+"))
+        if missing_storage:
+            raise ValueError("Review native storage before submission; add " + "+".join(sorted(missing_storage)))
+    sharing_errors = [check['detail'] for check in shared_output_checks(settings) if check['level'] == 'error']
+    if sharing_errors:
+        raise ValueError('; '.join(sharing_errors))
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    run_id = uuid.uuid4().hex[:12]
+    run_id = run_id or uuid.uuid4().hex[:12]
+    if not re.fullmatch(r'[a-f0-9]{12}', run_id) or (state_dir / f'{run_id}.json').exists():
+        raise ValueError('Invalid or previously submitted run identifier')
     remote_dir = posixpath.join(settings.work_dir, run_id)
     library_path = recipe_path
     recipe_path = posixpath.join(remote_dir, "recipe.yml")
     job_path = posixpath.join(remote_dir, "job.pbs")
     script = script_for(settings, recipe_path, remote_dir)
     remote = shlex.quote(remote_dir)
+    create_directory = (f'mkdir {remote} && chgrp {shlex.quote(settings.output_group)} {remote} && chmod 2750 {remote}'
+                        if settings.output_visibility == 'shared' else f'mkdir -p {remote} && chmod 700 {remote}')
+    mask = '027' if settings.output_visibility == 'shared' else '077'
     for stage, command, data in (
-        ("create the working directory", f"mkdir -p {remote} && chmod 700 {remote}", None),
-        ("upload the recipe", f"cat > {shlex.quote(recipe_path)}", recipe),
-        ("upload the PBS script", f"cat > {shlex.quote(job_path)}", script),
+        ("create the working directory", create_directory, None),
+        ("upload the recipe", f"umask {mask}; cat > {shlex.quote(recipe_path)}", recipe),
+        ("upload the PBS script", f"umask {mask}; cat > {shlex.quote(job_path)}", script),
     ):
         try:
             execute(settings.ssh_target, command, data)
@@ -435,9 +504,14 @@ def submit(settings: RemoteSettings, recipe: str, state_dir: Path, title: str = 
         "project": settings.project, "queue": settings.queue,
         "recipe_path": library_path,
         "analysis3_module": settings.analysis3_module,
+        "moppy_source": settings.moppy_source,
+        "config_dir": settings.config_dir, "config_file": settings.config_file,
+        "output_visibility": settings.output_visibility, "output_group": settings.output_group,
         "requested_resources": {"ncpus": settings.ncpus, "mem": f"{settings.memory_gb}GB",
                                 "jobfs": f"{settings.jobfs_gb}GB", "walltime": settings.walltime},
     }
+    if evaluation_id:
+        record.update(evaluation_id=evaluation_id, evaluation_block_id=evaluation_block_id)
     (state_dir / f"{run_id}.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
     return record
 
