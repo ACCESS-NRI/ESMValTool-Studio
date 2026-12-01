@@ -71,3 +71,24 @@ test('clearing a run invalidates a pending gallery response', async () => {
   assert.equal(h.state.reportPath, null);
   assert.equal(h.$('reportToolbar').hidden, true);
 });
+
+test('shared results load their own gallery without using the private selected job', async () => {
+  const h = setup();
+  h.state.view = 'shared';
+  h.state.sharedResult = 'shared:1234567890abcdef:abcdef1234567890';
+  const load = h.context.loadReport('index.html');
+  assert.equal(h.pending[0].url, '/shared-spaces/1234567890abcdef/results/abcdef1234567890/gallery?path=index.html');
+  h.pending[0].resolve({title: 'Shared CM3'}); await load;
+  assert.equal(h.figureGallery.job, h.state.sharedResult);
+  assert.equal(h.figureGallery.data.title, 'Shared CM3');
+});
+
+test('leaving shared results invalidates a pending gallery even when the private job is unchanged', async () => {
+  const h = setup();
+  h.state.view = 'shared';
+  h.state.sharedResult = 'shared:1234567890abcdef:abcdef1234567890';
+  const load = h.context.loadReport('index.html');
+  h.state.view = 'results';
+  h.pending[0].resolve({title: 'Late shared result'}); await load;
+  assert.equal(h.figureGallery.data, null);
+});

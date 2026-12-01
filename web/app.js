@@ -188,7 +188,8 @@ function recordNavigation(replace = false) {
   });
 }
 function restoreNavigation(route) {
-  let view = ['gallery', 'editor', 'recipe-results', 'evaluations', 'monitor', ...runTabs].includes(route.view) ? route.view : 'gallery';
+  let view = ['gallery', 'editor', 'recipe-results', 'evaluations', 'shared', 'monitor', ...runTabs].includes(route.view) ? route.view : 'gallery';
+  if (view === 'shared' && !state.areSession) view = 'gallery';
   let tab = editorTabs.includes(route.tab) ? route.tab : 'pipeline';
   if ((runTabs.includes(view) && !state.runAccess) || (view === 'monitor' && (!state.runAccess || !state.monitorUser))) view = state.yaml ? 'editor' : 'gallery';
   if (view === 'editor' && !state.yaml) view = 'gallery';
@@ -221,6 +222,8 @@ function showRunTab(name) { if (isRecipeView()) setTab(name); else setView(name)
 function setView(name) {
   if ([...runTabs, 'monitor', 'recipe-results'].includes(name) && !state.runAccess) return;
   if (name === 'monitor' && !state.monitorUser) return;
+  if (name === 'shared' && !state.areSession) return;
+  if (typeof switchSharedView === 'function') switchSharedView(name);
   state.view = name;
   const editing = isRecipeView();
   const evaluation = activeEvaluationRecipe();
@@ -262,7 +265,7 @@ function setView(name) {
     for (const view of runTabs) if ($(view + 'Tab').parentElement !== parent) parent.append($(view + 'Tab'));
     syncRunContext();
   }
-  for (const view of [...editorTabs, 'monitor', 'evaluations']) {
+  for (const view of [...editorTabs, 'monitor', 'evaluations', 'shared']) {
     $(view + 'Tab').classList.toggle('active', editing ? view === (state.editorTab || 'pipeline') : view === name);
   }
   document.querySelectorAll('[data-tab]').forEach((tab) => {
@@ -274,6 +277,7 @@ function setView(name) {
   if (runTabs.includes(activeRunTab())) refreshJobs();
   if (name === 'monitor') loadMonitor();
   if (name === 'evaluations') loadEvaluations();
+  if (name === 'shared') loadSharedSpaces();
   if (name !== 'evaluations' && typeof evaluationState !== 'undefined') clearGalleryFigures(evaluationState);
   if (editing && state.editorTab === 'changes') renderRecipeChanges();
   if (browsing && state.library) renderLibrary();
@@ -1474,7 +1478,7 @@ const monitorPageSize = 25;
 const monitorSelection = new Set();
 function monitorConnection() { return {}; }
 function showMonitorAccess(message, checking = false) {
-  $('monitorAccessPanel').hidden = !state.areSession;
+  $('monitorAccessPanel').hidden = !state.areSession || state.view === 'shared';
   $('monitorAccessStatus').textContent = message;
   $('retryMonitorAccess').disabled = checking;
 }
@@ -1947,14 +1951,16 @@ function syncRunContext() {
 function clearSelectedJob() {
   state.jobRequest++; state.selectedJob = null; state.selectedRun = null; state.jobState = null;
   state.jobLoading = null; state.jobStatusFailed = false;
-  state.outputFiles = []; clearOutputPreview(); clearReport(); renderOutputFiles();
+  if (state.view !== 'shared') {
+    state.outputFiles = []; clearOutputPreview(); clearReport(); renderOutputFiles();
+    $('outputsSummary').textContent = 'Select a run to view its results.';
+    $('outputStatus').textContent = '';
+    $('reportStatus').textContent = 'Select a run to view its report.';
+  }
   $('jobDetails').hidden = true; $('logsEmpty').hidden = false;
   $('logsEmpty').textContent = 'Select a run to view its logs.';
   $('stdoutLog').textContent = ''; $('stderrLog').textContent = '';
   $('resultsLogs').disabled = true; $('resultsRunStatus').textContent = '';
-  $('outputsSummary').textContent = 'Select a run to view its results.';
-  $('outputStatus').textContent = '';
-  $('reportStatus').textContent = 'Select a run to view its report.';
   for (const id of ['resultsRun', 'logsRun']) $(id).value = '';
 }
 function runState(job) { return job.cancelled ? 'cancelled' : job.state || job.last_status?.state || 'unchecked'; }
@@ -2153,6 +2159,17 @@ function clearReport() {
   $('reportStatus').hidden = false;
   $('reportStatus').textContent = 'Loading figure gallery…';
 }
+function currentResult() {
+  return state.view === 'shared' ? state.sharedResult || null : state.selectedJob;
+}
+function resultApiBase(key) {
+  if (!key) throw Error('Select a result first');
+  if (key.startsWith('shared:')) {
+    const [, space, result] = key.split(':');
+    return `/shared-spaces/${space}/results/${result}`;
+  }
+  return `/jobs/${key}`;
+}
 function updateReport(outputs) {
   const reports = outputs.reports || [];
   const previous = state.reportPath;
@@ -2165,23 +2182,23 @@ function updateReport(outputs) {
   }
   const path = reports.includes(previous) ? previous : reports[0] || '';
   $('reportSelect').value = path;
-  if (activeRunTab() === 'results' && (previous !== path || !figureGallery.data)) loadReport(path);
+  if (['results', 'shared'].includes(activeRunTab()) && (previous !== path || !figureGallery.data)) loadReport(path);
 }
 async function loadReport(path) {
-  if (!state.selectedJob) return;
+  if (!currentResult()) return;
   const request = ++state.reportRequest;
-  const job = state.selectedJob;
+  const job = currentResult();
   state.reportPath = path;
   clearFigureGallery();
   $('reportStatus').hidden = false;
   $('reportStatus').textContent = 'Loading figure gallery…';
   try {
-    const result = await api(`/jobs/${job}/gallery?path=${encodeURIComponent(path)}`);
-    if (request !== state.reportRequest || job !== state.selectedJob) return;
+    const result = await api(`${resultApiBase(job)}/gallery?path=${encodeURIComponent(path)}`);
+    if (request !== state.reportRequest || job !== currentResult()) return;
     renderFigureGallery(result, job);
     $('reportStatus').hidden = true;
   } catch (error) {
-    if (request !== state.reportRequest || job !== state.selectedJob) return;
+    if (request !== state.reportRequest || job !== currentResult()) return;
     state.reportPath = null;
     $('reportStatus').textContent = error.message;
   }
@@ -2207,7 +2224,7 @@ function renderOutputFiles() {
   $('outputFiles').innerHTML = files.map((file) => `<button class="output-file ${file.path === state.outputPath ? 'selected' : ''}" data-path="${escapeHtml(file.path)}"><strong>${escapeHtml(file.name)}</strong><small>${escapeHtml(file.path)}</small><span>${escapeHtml(file.kind.toUpperCase())} · ${fileSize(file.size)}</span></button>`).join('') || '<p class="empty">No matching files.</p>';
 }
 function outputUrl(path, download = false) {
-  const url = appUrl(`api/jobs/${state.selectedJob}/output`);
+  const url = appUrl(`api${resultApiBase(currentResult())}/output`);
   url.searchParams.set('path', path);
   if (download) url.searchParams.set('download', 'true');
   return url;
@@ -2517,6 +2534,7 @@ new ResizeObserver(scheduleConnections).observe($('pipeline'));
 function startStudio(health) {
   state.executionMode = health?.execution_mode || 'ssh';
   state.areSession = health?.are_session === true;
+  $('sharedNavButton').hidden = !state.areSession;
   setRunAccess(state.areSession && health?.run_access?.allowed === true);
   if (state.executionMode === 'local') {
     for (const id of ['host', 'username', 'configHost', 'configUsername']) $(id).closest('label').hidden = true;

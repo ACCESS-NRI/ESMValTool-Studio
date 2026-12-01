@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ESMValTool Studio</title>
   <script>try { if (localStorage.getItem('esmval-studio-theme') === 'dark') document.documentElement.dataset.theme = 'dark'; } catch (_) {}</script>
-  <link rel="stylesheet" href="style.css?v=studio-figure-gallery-1">
+  <link rel="stylesheet" href="style.css?v=studio-shared-spaces-1">
 </head>
 <body>
   <div class="shell global-view-active gallery-view-active">
@@ -23,6 +23,7 @@
       <button class="studio-nav-item" data-view="evaluations" type="button">Evaluation blocks</button>
       <button class="studio-nav-item" data-view="runs" type="button" hidden>Runs</button>
       <button class="studio-nav-item" data-view="results" type="button" hidden>All results</button>
+      <button id="sharedNavButton" class="studio-nav-item" data-view="shared" type="button" hidden>Shared spaces</button>
       <button class="studio-nav-item" data-view="logs" type="button" hidden>All logs</button>
       <button id="monitorNavButton" class="studio-nav-item" data-view="monitor" type="button" hidden>Recipe monitor</button>
       <button id="studioSettingsButton" class="studio-nav-item studio-settings-button" type="button" aria-haspopup="dialog">Settings <span id="studioProjectLabel"></span></button>
@@ -166,10 +167,30 @@
             <button id="viewResults" class="button primary" type="button">View results →</button>
           </div>
         </section>
+        <section id="sharedTab" class="tab-content results-tab">
+          <div class="runs-header"><div><div class="eyebrow">PROJECT RESULTS</div><h2>Shared spaces</h2><p class="hint">Load results shared by another user. Access to the original run is not needed.</p></div><button id="refreshShared" class="button subtle" type="button">Refresh shared results</button></div>
+          <form id="sharedSpaceForm" class="shared-space-form">
+            <label>Name<input id="sharedSpaceName" required maxlength="120" placeholder="CM3 outputs"></label>
+            <label class="shared-path">Existing shared directory<input id="sharedSpacePath" required placeholder="/g/data/zv30/esmvaltool-results" maxlength="2048"></label>
+            <label><span>Unix group <span class="optional">for transfers</span></span><input id="sharedSpaceGroup" placeholder="zv30" pattern="[A-Za-z0-9_][A-Za-z0-9_.-]*" maxlength="64"></label>
+            <button class="button primary" type="submit">Load shared space</button>
+          </form>
+          <p class="hint">Use your project's agreed results directory. For zv30, include <code>gdata/zv30</code> in ARE Storage. Readers need filesystem access; a Unix group is needed only when transferring. Loading saves a bookmark for your account.</p>
+          <div class="shared-space-controls"><label>Saved space<select id="sharedSpaceSelect"><option value="">Choose a space</option></select></label><button id="forgetSharedSpace" class="button ghost" type="button">Forget bookmark</button></div>
+          <p id="sharedStatus" class="hint" role="status">Load a shared space to browse its published Studio results.</p>
+          <div id="sharedResults" class="shared-results"></div>
+          <div id="sharedViewerHost"></div>
+        </section>
         <section id="resultsTab" class="tab-content results-tab">
           <div class="runs-header"><div><div class="eyebrow run-scope-label">STUDIO / ALL RECIPES</div><h2>Results</h2><p class="hint">Explore the report, figures and data from the selected run.</p></div><button id="refreshResults" class="button subtle" type="button">Refresh results</button></div>
           <div class="results-toolbar"><label><span id="resultsRunLabel">Run</span><select id="resultsRun"><option value="">Select a run</option></select></label><button class="button ghost" data-run-tab="runs" type="button">Browse run history</button><button id="resultsLogs" class="button ghost" type="button" disabled>View run logs</button></div>
           <p id="resultsRunStatus" class="hint" role="status"></p>
+          <details id="shareResultsPanel" class="share-results-panel"><summary>Transfer results to a shared space</summary>
+            <form id="shareResultsForm" class="shared-space-controls"><label>Destination<select id="shareDestination"><option value="">Choose a saved shared space</option></select></label><button id="startShare" class="button primary" type="submit">Copy results</button><button id="manageSharedSpaces" class="button ghost" type="button">Add or edit a shared space</button></form>
+            <p class="hint">Copies all output files from the selected finished run, including reports and provenance. The source is kept. New files are readable by the selected group. Keep the ARE session running until the transfer finishes.</p>
+            <p id="shareTransferStatus" class="hint" role="status"></p><button id="openSharedCopy" class="button subtle" type="button" hidden>Open shared copy</button>
+          </details>
+          <div id="resultsViewer">
           <div class="results-modes" role="group" aria-label="Results view"><button id="reportMode" class="button subtle" type="button" aria-pressed="true">Figure gallery</button><button id="filesMode" class="button subtle" type="button" aria-pressed="false">Files</button></div>
           <section id="resultReport" class="result-report" aria-label="Run figure gallery">
             <div id="reportToolbar" class="report-toolbar" hidden><label>Result collection<select id="reportSelect"></select></label><button id="reportHome" class="button subtle small-button" type="button">Reload gallery</button></div>
@@ -195,6 +216,7 @@
             <p id="outputStatus" class="output-status" role="status"></p>
             <div class="outputs-layout"><div id="outputFiles" class="output-files" aria-label="Run output files"></div><div id="outputPreview" class="output-preview"><p class="empty">Plots and text previews appear here.</p></div></div>
           </section>
+          </div>
         </section>
         <section id="monitorTab" class="tab-content">
           <div class="runs-header"><div><div class="eyebrow">STUDIO / ALL RECIPES</div><h2>Recipe monitor</h2></div><button id="refreshMonitor" class="button subtle">Refresh visible runs</button></div>
@@ -357,8 +379,9 @@
   <input id="fileInput" type="file" accept=".yml,.yaml,text/yaml" hidden>
   <script src="native.js?v=studio-workspace-3" defer></script>
   <script src="workspace.js?v=studio-recipe-results-1" defer></script>
-  <script src="report-gallery.js?v=studio-figure-gallery-1" defer></script>
-  <script src="app.js?v=studio-figure-gallery-1" defer></script>
+  <script src="report-gallery.js?v=studio-shared-spaces-1" defer></script>
+  <script src="app.js?v=studio-shared-spaces-1" defer></script>
+  <script src="shared-spaces.js?v=studio-shared-spaces-1" defer></script>
   <script src="evaluations.js?v=studio-recipe-about-1" defer></script>
 </body>
 </html>

@@ -232,6 +232,28 @@ standalone launcher clears an inherited marker; SSH access to Gadi does not gran
 access to these features. The recipe editor and single-recipe submission remain
 available to other users.
 
+### Shared result spaces
+
+**Shared spaces** is available to authenticated ARE users independently of the
+Runs/Recipe monitor allowlist. It reads portable result copies using the ARE
+session owner's filesystem permissions. Private job history, job controls and
+the action to publish an existing run retain their current allowlist checks.
+
+Users bookmark an existing project directory, optionally setting its Unix group
+for transfers. For example, a team may designate `/g/data/zv30/esmvaltool-results`
+for CM3 and mount `gdata/zv30` in ARE Storage. The directory must be provisioned
+with appropriate project permissions; Studio does not create or chmod it.
+**Results → Transfer results to a shared space** copies a finished run's outputs
+into a unique group-readable directory. Readers load the same shared directory
+in their own session, with no access to the source run required.
+
+Bookmarks and transfer status are stored in `shared-spaces/` and
+`shared-transfers/` under the account's Studio state directory. Transfer workers
+run in the server (two at most); keep ARE running until they finish. Only complete
+copies are listed. Interrupted transfers do not resume after restart and may
+leave a hidden `.studio-transfer-…` directory for the owner to remove. Shared
+copies contain outputs plus descriptive metadata, not private PBS job records.
+
 ### Evaluation blocks
 
 The Evaluation blocks panel saves named recipe collections and optional additive

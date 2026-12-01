@@ -294,6 +294,41 @@ This is a view of the **selected files**, not a claim about every effective runt
 
 The GUI runs `esmvaltool run` inside a PBS job. It writes a copy of the current YAML to a unique directory under your working directory and directs results into that run's `output/` directory. Live logs and an exit-code marker remain with the run. Job records live in `.esmval-gui/` for local installations or `~/.local/state/esmvaltool-studio-are` on ARE. Run history and output previews are restricted to authorized ARE users; older SSH jobs retain their original transport. Open **Results** in the recipe workspace, **All results** from the main navigation, or **Results** on a run to explore a dedicated figure gallery. Studio extracts the title, description, authors, references, diagnostic groups and captions from ESMValTool’s `index.html` as structured data. Search captions, variables or file names, filter by diagnostic or format, and click a figure for a larger view with previous/next navigation, actual-size zoom, PDF pages, and downloads of the original figure and its citation/provenance files. Figures load through Studio’s authenticated output API, so viewing them does not follow report links into a Jupyter token page. The gallery does not embed or execute the report HTML and needs no report CDN assets. Images load on demand, twelve figures per page, with the existing 25 MB preview limit per file. Missing or oversized previews show an explanation; original files remain downloadable. Runs without an HTML report still show their available figures. **Refresh results** or **Reload gallery** updates the collection. Choose **Files** to inspect individual data and text outputs. The original report and output files remain unchanged.
 
+## Share existing results
+
+In ARE, open **Shared spaces** and enter a name and an existing project directory.
+For CM3 outputs on `zv30`, an example is `/g/data/zv30/esmvaltool-results` with
+Unix group `zv30`; use the directory agreed with the project team. Include
+`gdata/zv30` in ARE **Storage**. Studio saves this choice for your account.
+
+To publish a completed run, open its **Results → Transfer results to a shared
+space**, select the saved destination and choose **Copy results**. The copy
+includes the run's complete `output/` tree: figures, reports, data and provenance.
+The source stays in place. Each transfer creates a new `studio-…` directory
+with a small portable manifest; it does not copy private job records, PBS scripts
+or logs outside `output/`. Files use mode 0640 and directories 2750 with the
+selected group. You must belong to that group, be able to write the destination,
+and the group must be able to browse it. Existing permissions are not changed.
+
+Share the **space directory path** with readers. In their own ARE Studio session,
+they choose **Shared spaces → Load shared space**, using that path; the group
+field can be left blank for viewing. Readers can open the figure gallery, inspect
+files and download outputs without the original run, its private directory, or
+access to the Runs/Recipe monitor allowlist. They still need normal filesystem
+access to the shared project and its ARE storage mount. This view lists results
+published by Studio, not arbitrary directories of historical output. **Forget
+bookmark** removes only the reader's saved choice, never shared files.
+
+Transfers continue if the browser closes, but the ARE session must stay running.
+Progress and failures appear beside the transfer controls. Partial copies are
+hidden until publication; failed transfers are cleaned up where possible. A
+server restart marks an unfinished transfer as interrupted; it is not resumed
+automatically. Its hidden `.studio-transfer-…` directory may require cleanup by
+the owner before retrying if storage is tight. Symbolic links and special files
+are rejected rather than copied outside the output tree. Runs must have a known
+finished, failed or cancelled state before transfer. Up to two transfers can run
+at once per server.
+
 ## Recipe monitor pilot
 
 The main Studio navigation provides **Recipes** and, for authorized ARE
