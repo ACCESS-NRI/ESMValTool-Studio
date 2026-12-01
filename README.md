@@ -4,11 +4,14 @@ A GUI for browsing ESMValTool recipes, building preprocessor profiles, and submi
 
 Studio opens on a recipe gallery with titles and example figures from the local
 ESMValTool documentation. Search by title or filename, filter the collection, and
-select a card to open its recipe workspace. In an authorized ARE session, cards
-open **Results** first, showing only that recipe's runs and outputs. **Recipes** returns to the gallery;
+select a card to open its recipe workspace on **About this recipe**, the first tab.
+The **Pipeline** tab shows the recipe structure. In an authorized ARE session,
+**Results** shows only that recipe's runs and outputs. **Recipes** returns to the gallery;
 **Continue editing** reopens your current work. Recipes without a documented
 figure remain available. A centred logo and circular loading indicator appear
 while the library or a selected recipe loads.
+**Save recipe to file**, **Save as…**, and **Submit to Gadi** appear in the open
+recipe's header and apply to that recipe across its tabs.
 The browser's **Back** and **Forward** buttons revisit Studio views, recipe tabs,
 and evaluation panes without reloading the page or discarding current edits.
 Identical recipe files appear once, using the shortest library path. Recipes
@@ -216,7 +219,7 @@ Select **New recipe** to build a recipe from scratch. The guided form asks for d
 
 When adding a dataset in either the new recipe builder or pipeline, use **Find on ESGF** to search by model name. Choose a project and optionally narrow by experiment, variable, or ensemble. Selecting a published record fills the editable dataset, project, experiment, ensemble, grid and MIP table fields. The new recipe builder also fills the first variable from the chosen record. Search includes current ESGF replicas and deduplicates identical records; it is a catalogue lookup, not a check that matching files exist on Gadi. Manual entry remains available if the index is unavailable or a dataset is not indexed. The default search node is DKRZ; set `ESMVAL_GUI_ESGF_SEARCH_URL` to a trusted ESGF Search API endpoint to use a different index.
 
-The **About this recipe** panel displays the recipe's full description, source path, authors, maintainers, projects and references. Author names and citation titles are resolved from the adjacent ESMValTool `config-references.yml` and `references/*.bibtex` files. When a matching Sphinx page exists, the panel adds its overview when it gives more detail, links to the page and displays an example figure from the local documentation. Set `ESMVAL_GUI_DOCS_ROOT=/path/to/doc/sphinx/source` if the documentation is elsewhere. Figures from pages covering several recipes are identified as shared examples. If the local documentation is unavailable, the recipe metadata remains visible without a figure.
+The **About this recipe** tab displays the recipe's full description, source path, authors, maintainers, projects and references. Author names and citation titles are resolved from the adjacent ESMValTool `config-references.yml` and `references/*.bibtex` files. When a matching Sphinx page exists, the panel adds its overview when it gives more detail, links to the page and displays an example figure from the local documentation. Set `ESMVAL_GUI_DOCS_ROOT=/path/to/doc/sphinx/source` if the documentation is elsewhere. Figures from pages covering several recipes are identified as shared examples. If the local documentation is unavailable, the recipe metadata remains visible without a figure.
 
 ## Native ACCESS-OM3 and ACCESS-CM3 runs
 

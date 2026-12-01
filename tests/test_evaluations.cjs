@@ -124,6 +124,7 @@ test('opening a definition includes the block dataset and keeps unsaved block ed
   assert.equal(await h.context.openEvaluationRecipe('a.yml'),true);
   assert.equal(h.calls[0].body.dataset_yaml,'dataset: New\nproject: CMIP6');
   assert.equal(h.state.yaml,'prepared');assert.equal(h.state.recipeBaseline,'library');
+  assert.equal(h.state.editorTab,'about');
   assert.equal(h.state.libraryPath,'a.yml');assert.equal(h.state.evaluationRecipe.blockName,'Draft');
   assert.equal(h.state.evaluationDirty,true);assert.deepEqual([...h.ev.selected],['a.yml']);
 });
@@ -209,12 +210,12 @@ test('clicking a diagnostic-only run figure opens that run’s results',async()=
   assert.equal(h.state.view,'recipe-results');assert.equal(h.state.editorTab,'results');assert.equal(selected,job.id);
 });
 
-test('recipe cards default to Results and the newest submitted run of that recipe',async()=>{
+test('opening Results selects the newest submitted run of that recipe',async()=>{
   const h=setup();h.ev.id='block';h.ev.selected=new Set(['a.yml','b.yml']);
   const newest={id:'new',index:0,prepared_sha256:'hash',job:{id:'new-job'},created_at:'2026-02-01'};
   h.context.api=async url=>url.includes('recipe-history')?{runs:[newest,{id:'old',index:0,job:{id:'old-job'}}]}:{yaml:'newest snapshot'};
   let selected;h.context.selectJob=async id=>{selected=id;};
-  assert.equal(await h.context.openEvaluationRecipe('a.yml'),true);
+  assert.equal(await h.context.openEvaluationRecipe('a.yml',null,'results'),true);
   assert.equal(h.state.editorTab,'results');assert.equal(selected,'new-job');
   assert.equal(h.state.yaml,'newest snapshot');
   assert.deepEqual([...h.state.evaluationRecipe.paths],['a.yml','b.yml']);

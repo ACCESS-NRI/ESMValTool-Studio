@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ESMValTool Studio</title>
   <script>try { if (localStorage.getItem('esmval-studio-theme') === 'dark') document.documentElement.dataset.theme = 'dark'; } catch (_) {}</script>
-  <link rel="stylesheet" href="style.css?v=studio-recipe-results-1">
+  <link rel="stylesheet" href="style.css?v=studio-recipe-actions-1">
 </head>
 <body>
   <div class="shell global-view-active gallery-view-active">
@@ -16,8 +16,6 @@
         <button id="themeToggle" class="button ghost theme-toggle" type="button" aria-label="Switch to night mode" aria-pressed="false"><span aria-hidden="true">☾</span><span class="theme-label">Night</span></button>
         <button id="newRecipeButton" class="button subtle" type="button">+ New recipe</button>
         <div class="open-recipe-control"><button id="openFile" class="button ghost" type="button">Open YAML</button><details id="openRecipeMenu"><summary aria-label="More ways to open YAML">▾</summary><div class="open-recipe-options"><button id="openRemoteRecipe" type="button">From Gadi…</button></div></details></div>
-        <button id="saveFile" class="button primary" type="button" title="Save recipe (Ctrl/Cmd+S)">Save recipe to file</button>
-        <button id="runButton" class="button primary">Submit to Gadi <span>↗</span></button>
       </div>
     </header>
     <nav class="studio-nav" aria-label="Studio navigation">
@@ -69,16 +67,25 @@
       <main id="recipeEditor" class="main panel" hidden>
         <div class="document-bar">
           <div class="document-head"><button id="recipeGalleryBack" class="gallery-back" data-view="gallery" type="button">← Recipe gallery</button><button id="evaluationRecipeBack" class="gallery-back" type="button" hidden>← Back to evaluation block</button><div class="eyebrow">WORKSPACE / RECIPE</div><h1 id="recipeTitle" tabindex="-1">Select a recipe</h1><span id="recipePath" class="recipe-path"></span><p id="recipeDescription">Load a recipe from the library or open a local YAML file.</p></div>
-          <div class="document-controls"><button id="toggleLibrary" class="button ghost small-button" type="button" aria-expanded="true">Hide library</button><button id="undoRecipe" class="button ghost small-button" type="button" disabled>Undo</button><button id="redoRecipe" class="button ghost small-button" type="button" disabled>Redo</button><span id="documentName" class="filename">No file</span><span id="dirtyMark" class="dirty" hidden>Unsaved</span><button id="saveRecipeAs" class="button ghost small-button" type="button" title="Save a copy (Ctrl/Cmd+Shift+S)">Save as…</button><button id="editYamlButton" class="button subtle small-button" type="button">Edit YAML</button></div>
+          <div class="document-tools">
+            <div id="recipeActions" class="recipe-actions" role="group" aria-label="Recipe actions">
+              <button id="saveFile" class="button subtle" type="button" title="Save recipe (Ctrl/Cmd+S)">Save recipe to file</button>
+              <button id="saveRecipeAs" class="button ghost" type="button" title="Save a copy (Ctrl/Cmd+Shift+S)">Save as…</button>
+              <button id="runButton" class="button primary" type="button">Submit to Gadi <span aria-hidden="true">↗</span></button>
+            </div>
+            <div class="document-controls"><button id="toggleLibrary" class="button ghost small-button" type="button" aria-expanded="true">Hide library</button><button id="undoRecipe" class="button ghost small-button" type="button" disabled>Undo</button><button id="redoRecipe" class="button ghost small-button" type="button" disabled>Redo</button><span id="documentName" class="filename">No file</span><span id="dirtyMark" class="dirty" hidden>Unsaved</span><button id="editYamlButton" class="button subtle small-button" type="button">Edit YAML</button></div>
+          </div>
         </div>
         <div id="evaluationRecipeContext" class="evaluation-recipe-context" hidden>
           <p id="evaluationRecipeVersionNote" class="hint" role="status"></p><button id="evaluationCurrentRecipe" class="button ghost small-button" type="button" hidden>Open current block recipe</button>
         </div>
         <div id="pendingEdits" class="pending-edits" role="status" hidden></div>
-        <div class="tabs"><button class="tab" data-tab="results" type="button" hidden>Results</button><button class="tab active" data-tab="pipeline">Pipeline</button><button class="tab" data-tab="builder">Preprocessor builder</button><button class="tab" data-tab="yaml">YAML editor</button><button class="tab" data-tab="changes" type="button">Changes</button><button class="tab" data-tab="config">Configuration</button><button class="tab" data-tab="runs" type="button" hidden>Run history</button><button class="tab" data-tab="logs" type="button" hidden>Logs</button><span class="tab-spacer"></span><span id="validationStatus" class="validation-status">Ready</span></div>
-        <section id="pipelineTab" class="tab-content active">
-          <div id="recipeGuide" class="recipe-guide" hidden></div>
+        <div class="tabs"><button class="tab active" data-tab="about" type="button">About this recipe</button><button class="tab" data-tab="results" type="button" hidden>Results</button><button class="tab" data-tab="pipeline">Pipeline</button><button class="tab" data-tab="builder">Preprocessor builder</button><button class="tab" data-tab="yaml">YAML editor</button><button class="tab" data-tab="changes" type="button">Changes</button><button class="tab" data-tab="config">Configuration</button><button class="tab" data-tab="runs" type="button" hidden>Run history</button><button class="tab" data-tab="logs" type="button" hidden>Logs</button><span class="tab-spacer"></span><span id="validationStatus" class="validation-status">Ready</span></div>
+        <section id="aboutTab" class="tab-content active" aria-label="About this recipe">
           <div id="recipeStory" class="recipe-story" hidden></div>
+        </section>
+        <section id="pipelineTab" class="tab-content">
+          <div id="recipeGuide" class="recipe-guide" hidden></div>
           <div class="overview" id="overview"></div>
           <div class="pipeline-header"><div><div class="eyebrow">RECIPE STRUCTURE</div><h2>Data to diagnostics</h2><p class="pipeline-tip">Select a card to trace its connections.</p></div><button id="validateButton" class="button subtle">Check structure</button></div>
           <div class="pipeline-tools"><label><input id="connectedOnly" type="checkbox"> Show connected only</label><button id="resetLayout" class="button ghost small-button" type="button">Reset layout</button><span id="layoutStatus" role="status">Drag a card’s handle to arrange it. Layout does not change processing order.</span></div>
@@ -337,7 +344,7 @@
   <input id="fileInput" type="file" accept=".yml,.yaml,text/yaml" hidden>
   <script src="native.js?v=studio-workspace-3" defer></script>
   <script src="workspace.js?v=studio-recipe-results-1" defer></script>
-  <script src="app.js?v=studio-recipe-results-1" defer></script>
-  <script src="evaluations.js?v=studio-recipe-results-1" defer></script>
+  <script src="app.js?v=studio-recipe-actions-1" defer></script>
+  <script src="evaluations.js?v=studio-recipe-about-1" defer></script>
 </body>
 </html>
