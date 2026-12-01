@@ -26,7 +26,7 @@ function clearFigureGallery() {
   $('figureCards').replaceChildren(); $('reportOverview').replaceChildren();
 }
 function figureFileUrl(job, path, {page = 0, download = false} = {}) {
-  const url = appUrl(`api/jobs/${job}/output`);
+  const url = appUrl(`api${resultApiBase(job)}/output`);
   url.searchParams.set('path', path);
   if (download) url.searchParams.set('download', 'true');
   else url.searchParams.set('page', page);

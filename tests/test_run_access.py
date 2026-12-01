@@ -14,6 +14,7 @@ class RunAccessTests(unittest.TestCase):
             (app.job, ('aabbccddeeff',)),
             (app.job_logs, ('aabbccddeeff',)),
             (app.cancel_job, ('aabbccddeeff',)),
+            (app.share_job, ('aabbccddeeff', app.shared_spaces.ShareInput(space_id='0123456789abcdef'))),
             (app.job_outputs, ('aabbccddeeff',)),
             (app.job_output, ('aabbccddeeff', 'index.html')),
             (app.job_report, ('aabbccddeeff', 'index.html')),

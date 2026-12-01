@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import auth, catalogue, configuration, esgf, outputs, pdf_preview, recipes, remote, scripts_catalogue, recipe_monitor, resource_profiles, evaluations, native, report_gallery
+from . import auth, catalogue, configuration, esgf, outputs, pdf_preview, recipes, remote, scripts_catalogue, recipe_monitor, resource_profiles, evaluations, native, report_gallery, shared_spaces
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -752,7 +752,15 @@ def job_output(run_id: str, path: str = Query(min_length=1, max_length=2048), do
                page: int = 0):
     monitor_user(MonitorInput())
     try:
-        target = outputs.resolve_file(remote.read_job(STATE, run_id), path)
+        record = remote.read_job(STATE, run_id)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, 'Job not found') from exc
+    return output_response(record, path, download, page)
+
+
+def output_response(record: dict, path: str, download: bool = False, page: int = 0):
+    try:
+        target = outputs.resolve_file(record, path)
         headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
                    "Content-Security-Policy": "sandbox; default-src 'none'"}
         if download:
@@ -779,6 +787,80 @@ def job_output(run_id: str, path: str = Query(min_length=1, max_length=2048), do
         raise HTTPException(404, "Output file or job not found") from exc
     except (ValueError, OSError) as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+def shared_user():
+    try:
+        return recipe_monitor.identity()
+    except (ValueError, RuntimeError, OSError, KeyError) as exc:
+        raise HTTPException(403, 'Shared spaces require an authenticated ARE Studio session') from exc
+
+
+def shared_call(function, *args):
+    shared_user()
+    try:
+        return function(*args)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, 'Shared space or result not found. Check ARE Storage mounts.') from exc
+    except (OSError, ValueError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get('/api/shared-spaces')
+def shared_space_list():
+    return {'spaces': shared_call(shared_spaces.list_spaces, STATE)}
+
+
+@app.post('/api/shared-spaces')
+def shared_space_save(body: shared_spaces.SpaceInput):
+    return shared_call(shared_spaces.save_space, STATE, body)
+
+
+@app.delete('/api/shared-spaces/{space_id}')
+def shared_space_forget(space_id: str):
+    shared_call(shared_spaces.forget_space, STATE, space_id)
+    return {'ok': True}
+
+
+@app.get('/api/shared-spaces/{space_id}/results')
+def shared_results(space_id: str):
+    return shared_call(shared_spaces.list_results, STATE, space_id)
+
+
+@app.get('/api/shared-spaces/{space_id}/results/{result_id}/outputs')
+def shared_outputs(space_id: str, result_id: str):
+    record = shared_call(shared_spaces.result_record, STATE, space_id, result_id)
+    return shared_call(outputs.list_files, record)
+
+
+@app.get('/api/shared-spaces/{space_id}/results/{result_id}/gallery')
+def shared_gallery(space_id: str, result_id: str, path: Annotated[str, Query(max_length=2048)] = ''):
+    record = shared_call(shared_spaces.result_record, STATE, space_id, result_id)
+    return shared_call(report_gallery.gallery, record, path)
+
+
+@app.get('/api/shared-spaces/{space_id}/results/{result_id}/output')
+def shared_output(space_id: str, result_id: str, path: str = Query(min_length=1, max_length=2048),
+                  download: bool = False, page: int = 0):
+    record = shared_call(shared_spaces.result_record, STATE, space_id, result_id)
+    return output_response(record, path, download, page)
+
+
+@app.post('/api/jobs/{run_id}/share')
+def share_job(run_id: str, body: shared_spaces.ShareInput):
+    user = monitor_user(MonitorInput())
+    try:
+        record = remote.refresh_status(STATE, run_id)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return shared_call(shared_spaces.start_transfer, STATE, record, body.space_id, user)
+
+
+@app.get('/api/shared-transfers/{transfer_id}')
+def shared_transfer(transfer_id: str):
+    return shared_call(shared_spaces.transfer_status, STATE, transfer_id)
 
 
 @app.get("/api/jobs/{run_id}/gallery")
@@ -995,6 +1077,11 @@ def javascript():
 @app.get("/report-gallery.js")
 def report_gallery_javascript():
     return FileResponse(ROOT / "web" / "report-gallery.js", media_type="text/javascript")
+
+
+@app.get('/shared-spaces.js')
+def shared_spaces_javascript():
+    return FileResponse(ROOT / 'web' / 'shared-spaces.js', media_type='text/javascript')
 
 
 @app.get("/style.css")
