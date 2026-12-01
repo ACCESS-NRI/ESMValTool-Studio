@@ -159,7 +159,7 @@ const runTabs = ['runs', 'results', 'logs'];
 const activeJobStates = ['queued', 'running', 'held', 'waiting', 'exiting', 'suspended', 'moving'];
 const navigation = {ready: false, restoring: false, queued: false, replace: false};
 const navigationKey = 'esmvalStudioNavigation';
-const editorTabs = ['pipeline', 'builder', 'yaml', 'changes', 'config', ...runTabs];
+const editorTabs = ['about', 'pipeline', 'builder', 'yaml', 'changes', 'config', ...runTabs];
 const evaluationPanes = ['definition', 'gallery', 'runs'];
 function currentNavigation() {
   const route = {view: state.view || 'gallery'};
@@ -230,7 +230,7 @@ function setView(name) {
   $('recipeGallery').hidden = !browsing;
   $('recipeEditor').hidden = !editing;
   const recipeRuns = editing && runTabs.includes(state.editorTab);
-  const wideRecipe = recipeRuns || (editing && state.editorTab === 'changes');
+  const wideRecipe = recipeRuns || (editing && ['about', 'changes'].includes(state.editorTab));
   $('recipeInspector').hidden = !editing || wideRecipe;
   $('recipeList').hidden = !editing;
   $('librarySidebar').hidden = !!evaluation;
@@ -238,7 +238,7 @@ function setView(name) {
   $('recipeGalleryBack').hidden = !!evaluation;
   $('evaluationRecipeBack').hidden = !evaluation;
   $('validationStatus').hidden = name === 'recipe-results';
-  $('saveFile').hidden = $('runButton').hidden = name === 'recipe-results';
+  $('recipeActions').hidden = name !== 'editor';
   $('resumeRecipe').hidden = !state.yaml;
   document.querySelector('.shell').classList.toggle('global-view-active', !editing);
   document.querySelector('.shell').classList.toggle('gallery-view-active', browsing);
@@ -262,7 +262,7 @@ function setView(name) {
     for (const view of runTabs) if ($(view + 'Tab').parentElement !== parent) parent.append($(view + 'Tab'));
     syncRunContext();
   }
-  for (const view of ['pipeline', 'builder', 'yaml', 'changes', 'config', ...runTabs, 'monitor', 'evaluations']) {
+  for (const view of [...editorTabs, 'monitor', 'evaluations']) {
     $(view + 'Tab').classList.toggle('active', editing ? view === (state.editorTab || 'pipeline') : view === name);
   }
   document.querySelectorAll('[data-tab]').forEach((tab) => {
@@ -1289,7 +1289,7 @@ async function loadGalleryFigure(image, signal, owner = state) {
   }
 }
 async function openLibraryRecipe(path, background = false) {
-  const tab = state.runAccess ? 'results' : 'pipeline';
+  const tab = 'about';
   if (state.libraryPath === path && state.yaml && !state.evaluationRecipe) { setTab(tab, 'editor'); return true; }
   if (!canReplaceRecipe()) return;
   const current = state.yaml;
@@ -2461,7 +2461,7 @@ $('configRemoteForm').addEventListener('submit', async (event) => {
 $('saveFile').addEventListener('click', () => saveRecipe());
 $('saveRecipeAs').addEventListener('click', () => saveRecipe(true));
 document.addEventListener('keydown', (event) => {
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && !$('recipeWorkspace').hidden) {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && state.view === 'editor') {
     event.preventDefault(); saveRecipe(event.shiftKey);
   }
 });

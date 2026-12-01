@@ -140,7 +140,7 @@ function evaluationVersionKey(run) { return `${run.id}:${run.index}`; }
 function evaluationVersionLabel(run) {
   return `${new Date(run.created_at).toLocaleString()}${run.release_label ? ' · ' + run.release_label : ''} · ${evaluationLabels[run.status] || run.status} · ${run.id}`;
 }
-async function openEvaluationRecipe(path, snapshot = null, tab = state.runAccess ? 'results' : 'pipeline', previousContext = null) {
+async function openEvaluationRecipe(path, snapshot = null, tab = state.runAccess && evaluationState.sourceKind === 'existing_runs' ? 'results' : 'about', previousContext = null) {
   const request = state.libraryRequest = (state.libraryRequest || 0) + 1;
   const version = evaluationState.version, current = state.yaml;
   const context = previousContext ? {...previousContext, path} : {
