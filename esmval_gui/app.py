@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import auth, catalogue, configuration, esgf, outputs, pdf_preview, recipes, remote, scripts_catalogue, recipe_monitor, resource_profiles, evaluations, native
+from . import auth, catalogue, configuration, esgf, outputs, pdf_preview, recipes, remote, scripts_catalogue, recipe_monitor, resource_profiles, evaluations, native, report_gallery
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -781,6 +781,17 @@ def job_output(run_id: str, path: str = Query(min_length=1, max_length=2048), do
         raise HTTPException(400, str(exc)) from exc
 
 
+@app.get("/api/jobs/{run_id}/gallery")
+def job_gallery(run_id: str, path: Annotated[str, Query(max_length=2048)] = ""):
+    monitor_user(MonitorInput())
+    try:
+        return report_gallery.gallery(remote.read_job(STATE, run_id), path)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "Report or job not found") from exc
+    except (ValueError, OSError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @app.get("/api/jobs/{run_id}/report")
 def job_report(run_id: str, path: str = Query(min_length=1, max_length=2048)):
     monitor_user(MonitorInput())
@@ -979,6 +990,11 @@ def index():
 @app.get("/app.js")
 def javascript():
     return FileResponse(ROOT / "web" / "app.js", media_type="text/javascript")
+
+
+@app.get("/report-gallery.js")
+def report_gallery_javascript():
+    return FileResponse(ROOT / "web" / "report-gallery.js", media_type="text/javascript")
 
 
 @app.get("/style.css")

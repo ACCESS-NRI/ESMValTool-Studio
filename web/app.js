@@ -2115,11 +2115,10 @@ async function selectJob(id, record = null) {
     const outputs = outputsResult.value;
     state.outputFiles = outputs.files;
     updateReport(outputs);
-    if (!outputs.reports?.length && outputs.files.length) setResultsMode('files');
     $('outputsSummary').textContent = outputs.available ? `${outputs.files.length} files · ${outputs.root}${outputs.truncated ? ' · listing limit reached; narrow the run output collection' : ''}` : outputs.detail;
     $('outputStatus').textContent = outputs.detail || (outputs.files.length ? '' : 'No outputs yet. Refresh after the job starts writing results.');
     renderOutputFiles();
-    if (!state.outputPath && outputs.files.length) {
+    if (!state.outputPath && outputs.files.length && !$('resultFiles').hidden) {
       const first = outputs.files.find((file) => ['image', 'pdf'].includes(file.kind)) || outputs.files.find((file) => file.kind !== 'html');
       if (first) previewOutput(first.path);
     }
@@ -2149,53 +2148,40 @@ function setResultsMode(mode) {
 function clearReport() {
   state.reportRequest++;
   state.reportPath = null;
-  // Removing src from a loaded iframe navigates it to about:blank and creates
-  // an extra browser Back stop. Remove its browsing context instead.
-  const frame = $('reportFrame').cloneNode(false);
-  frame.hidden = true;
-  frame.removeAttribute('src');
-  $('reportFrame').replaceWith(frame);
+  clearFigureGallery();
   $('reportToolbar').hidden = true;
-  $('openReport').removeAttribute('href');
   $('reportStatus').hidden = false;
-  $('reportStatus').textContent = 'Loading report…';
+  $('reportStatus').textContent = 'Loading figure gallery…';
 }
 function updateReport(outputs) {
   const reports = outputs.reports || [];
   const previous = state.reportPath;
-  $('reportSelect').innerHTML = reports.map((path) => `<option value="${escapeHtml(path)}">${escapeHtml(path)}</option>`).join('');
-  if (!reports.length) {
-    clearReport();
-    $('reportStatus').textContent = !outputs.available ? outputs.detail : 'No HTML report yet. ESMValTool writes index.html when it finishes a run. Use Files to inspect available plots and data, or refresh after the run completes.';
-    return;
+  $('reportSelect').innerHTML = reports.length
+    ? reports.map((path) => `<option value="${escapeHtml(path)}">${escapeHtml(path)}</option>`).join('')
+    : '<option value="">Available figures</option>';
+  $('reportToolbar').hidden = !outputs.available;
+  if (!outputs.available) {
+    clearReport(); $('reportStatus').textContent = outputs.detail; return;
   }
-  $('reportToolbar').hidden = false;
-  $('reportSelect').value = reports.includes(previous) ? previous : reports[0];
-  if (activeRunTab() === 'results' && (!previous || !reports.includes(previous))) loadReport($('reportSelect').value);
+  const path = reports.includes(previous) ? previous : reports[0] || '';
+  $('reportSelect').value = path;
+  if (activeRunTab() === 'results' && (previous !== path || !figureGallery.data)) loadReport(path);
 }
 async function loadReport(path) {
-  if (!path || !state.selectedJob) return;
+  if (!state.selectedJob) return;
   const request = ++state.reportRequest;
   const job = state.selectedJob;
   state.reportPath = path;
+  clearFigureGallery();
   $('reportStatus').hidden = false;
-  $('reportStatus').textContent = 'Loading report…';
-  $('reportFrame').hidden = true;
-  $('openReport').removeAttribute('href');
+  $('reportStatus').textContent = 'Loading figure gallery…';
   try {
-    const result = await api(`/jobs/${job}/report?path=${encodeURIComponent(path)}`);
+    const result = await api(`/jobs/${job}/gallery?path=${encodeURIComponent(path)}`);
     if (request !== state.reportRequest || job !== state.selectedJob) return;
-    const url = appUrl(result.url);
-    // Start a fresh browsing context, including when returning from a linked
-    // SVG/PDF document. This also resets the report's scroll position.
-    const frame = $('reportFrame').cloneNode(false);
-    frame.onload = () => { if (request === state.reportRequest) $('reportStatus').hidden = true; };
-    frame.src = url;
-    frame.hidden = false;
-    $('reportFrame').replaceWith(frame);
-    $('openReport').href = url;
+    renderFigureGallery(result, job);
+    $('reportStatus').hidden = true;
   } catch (error) {
-    if (request !== state.reportRequest) return;
+    if (request !== state.reportRequest || job !== state.selectedJob) return;
     state.reportPath = null;
     $('reportStatus').textContent = error.message;
   }
@@ -2226,8 +2212,8 @@ function outputUrl(path, download = false) {
   if (download) url.searchParams.set('download', 'true');
   return url;
 }
-async function outputResponse(url) {
-  const response = await fetch(url, {headers: requestHeaders()});
+async function outputResponse(url, options = {}) {
+  const response = await fetch(url, {...options, headers: requestHeaders()});
   if (!response.ok) {
     if (response.status === 401) showAuth('The session is no longer authenticated. Reload Studio from ARE.');
     const error = await response.json().catch(() => ({}));
@@ -2497,9 +2483,16 @@ $('refreshResults').addEventListener('click', async () => {
   if (!state.selectedJob) $('reportStatus').textContent = 'No runs selected. Browse run history to choose a previous run.';
 });
 $('reportMode').addEventListener('click', () => setResultsMode('report'));
-$('filesMode').addEventListener('click', () => setResultsMode('files'));
+$('filesMode').addEventListener('click', () => {
+  setResultsMode('files');
+  if (!state.outputPath) {
+    const first = state.outputFiles.find(file => ['image', 'pdf'].includes(file.kind)) || state.outputFiles.find(file => file.kind !== 'html');
+    if (first) previewOutput(first.path);
+  }
+});
 $('reportSelect').addEventListener('change', () => loadReport($('reportSelect').value));
 $('reportHome').addEventListener('click', () => loadReport($('reportSelect').value));
+initFigureGallery();
 $('outputKind').addEventListener('change', renderOutputFiles);
 $('outputFiles').addEventListener('click', (event) => { const button = event.target.closest('[data-path]'); if (button) previewOutput(button.dataset.path); });
 $('downloadOutput').addEventListener('click', downloadOutput);

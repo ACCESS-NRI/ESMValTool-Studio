@@ -17,6 +17,7 @@ class RunAccessTests(unittest.TestCase):
             (app.job_outputs, ('aabbccddeeff',)),
             (app.job_output, ('aabbccddeeff', 'index.html')),
             (app.job_report, ('aabbccddeeff', 'index.html')),
+            (app.job_gallery, ('aabbccddeeff', 'index.html')),
             (app.report_file, ('aabbccddeeff', app.outputs.report_ticket('aabbccddeeff'), 'index.html')),
             (app.monitor_access, (app.MonitorInput(username='rb5533'),)),
             (app.monitor_overview, (app.MonitorInput(username='rb5533'),)),
