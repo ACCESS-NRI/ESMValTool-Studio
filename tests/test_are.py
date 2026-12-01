@@ -100,7 +100,7 @@ class ARETests(unittest.TestCase):
                         html = response.read().decode()
                         self.assertIn('href="style.css', html)
                         self.assertIn('src="app.js', html)
-                    for resource in ("style.css", "app.js", "evaluations.js", "esmvaltool-logo.png", "api/health",
+                    for resource in ("style.css", "app.js", "report-gallery.js", "evaluations.js", "esmvaltool-logo.png", "api/health",
                                      "api/recipes", "api/preprocessors", "api/docs",
                                      "api/docs-figure/recipes/figures/test.png"):
                         with browser.open(base + "studio/" + resource) as response:

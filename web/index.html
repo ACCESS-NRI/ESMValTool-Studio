@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ESMValTool Studio</title>
   <script>try { if (localStorage.getItem('esmval-studio-theme') === 'dark') document.documentElement.dataset.theme = 'dark'; } catch (_) {}</script>
-  <link rel="stylesheet" href="style.css?v=studio-recipe-actions-1">
+  <link rel="stylesheet" href="style.css?v=studio-figure-gallery-1">
 </head>
 <body>
   <div class="shell global-view-active gallery-view-active">
@@ -170,11 +170,24 @@
           <div class="runs-header"><div><div class="eyebrow run-scope-label">STUDIO / ALL RECIPES</div><h2>Results</h2><p class="hint">Explore the report, figures and data from the selected run.</p></div><button id="refreshResults" class="button subtle" type="button">Refresh results</button></div>
           <div class="results-toolbar"><label><span id="resultsRunLabel">Run</span><select id="resultsRun"><option value="">Select a run</option></select></label><button class="button ghost" data-run-tab="runs" type="button">Browse run history</button><button id="resultsLogs" class="button ghost" type="button" disabled>View run logs</button></div>
           <p id="resultsRunStatus" class="hint" role="status"></p>
-          <div class="results-modes" role="group" aria-label="Results view"><button id="reportMode" class="button subtle" type="button" aria-pressed="true">Report</button><button id="filesMode" class="button subtle" type="button" aria-pressed="false">Files</button></div>
-          <section id="resultReport" class="result-report" aria-label="ESMValTool report">
-            <div id="reportToolbar" class="report-toolbar" hidden><label>HTML report<select id="reportSelect"></select></label><button id="reportHome" class="button subtle small-button" type="button">Report home</button><a id="openReport" class="button subtle small-button" target="_blank" rel="noopener noreferrer">Open in new tab ↗</a></div>
-            <p id="reportStatus" class="empty" role="status">Select a run to view its report.</p>
-            <iframe id="reportFrame" title="ESMValTool output report" sandbox="allow-scripts allow-downloads" referrerpolicy="no-referrer" hidden></iframe>
+          <div class="results-modes" role="group" aria-label="Results view"><button id="reportMode" class="button subtle" type="button" aria-pressed="true">Figure gallery</button><button id="filesMode" class="button subtle" type="button" aria-pressed="false">Files</button></div>
+          <section id="resultReport" class="result-report" aria-label="Run figure gallery">
+            <div id="reportToolbar" class="report-toolbar" hidden><label>Result collection<select id="reportSelect"></select></label><button id="reportHome" class="button subtle small-button" type="button">Reload gallery</button></div>
+            <p id="reportStatus" class="empty" role="status">Select a run to explore its figures.</p>
+            <div id="reportGallery" class="report-gallery" hidden>
+              <header id="reportOverview" class="report-overview"></header>
+              <div class="figure-filters"><label>Find a figure<input id="figureSearch" type="search" placeholder="Caption, variable or file name"></label><label>Diagnostic<select id="figureDiagnostic"><option value="">All diagnostics</option></select></label><label>File type<select id="figureKind"><option value="">All formats</option><option value="image">Images</option><option value="pdf">PDF</option></select></label><button id="figureReset" class="button ghost small-button" type="button">Clear filters</button></div>
+              <p id="figureCount" class="hint" role="status"></p>
+              <div id="figureCards" class="figure-cards"></div>
+              <div class="figure-pagination"><button id="figurePreviousPage" class="button subtle small-button" type="button">Previous page</button><span id="figurePage"></span><button id="figureNextPage" class="button subtle small-button" type="button">Next page</button></div>
+            </div>
+            <dialog id="figureViewer" class="figure-viewer" aria-labelledby="figureViewerTitle">
+              <div class="figure-viewer-header"><div><div id="figurePosition" class="eyebrow"></div><h2 id="figureViewerTitle"></h2></div><button id="closeFigureViewer" class="icon-button" type="button" aria-label="Close figure viewer">×</button></div>
+              <div class="figure-viewer-toolbar"><button id="figurePrevious" class="button subtle small-button" type="button">← Previous figure</button><button id="figureNext" class="button subtle small-button" type="button">Next figure →</button><button id="figureZoom" class="button ghost small-button" type="button" aria-pressed="false">Actual size</button><button id="figureDownload" class="button primary small-button" type="button">Download figure</button></div>
+              <div id="figureCanvas" class="figure-canvas"><p class="empty">Loading figure…</p></div>
+              <div id="figurePdfPages" class="pdf-pages" hidden><button id="figurePdfPrevious" class="button subtle small-button" type="button">Previous PDF page</button><span id="figurePdfPage"></span><button id="figurePdfNext" class="button subtle small-button" type="button">Next PDF page</button></div>
+              <div class="figure-viewer-details"><p id="figureCaption"></p><p id="figureFilePath" class="hint"></p><div id="figureLinks" class="figure-links"></div><p id="figureActionStatus" class="hint" role="status"></p></div>
+            </dialog>
           </section>
           <section id="resultFiles" class="result-files" aria-labelledby="outputsTitle" hidden>
             <div class="outputs-heading"><div><h3 id="outputsTitle">Outputs</h3><p id="outputsSummary">Select a run to view its results.</p></div><button id="downloadOutput" class="button subtle" disabled>Download file</button></div>
@@ -344,7 +357,8 @@
   <input id="fileInput" type="file" accept=".yml,.yaml,text/yaml" hidden>
   <script src="native.js?v=studio-workspace-3" defer></script>
   <script src="workspace.js?v=studio-recipe-results-1" defer></script>
-  <script src="app.js?v=studio-recipe-actions-1" defer></script>
+  <script src="report-gallery.js?v=studio-figure-gallery-1" defer></script>
+  <script src="app.js?v=studio-figure-gallery-1" defer></script>
   <script src="evaluations.js?v=studio-recipe-about-1" defer></script>
 </body>
 </html>

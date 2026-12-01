@@ -79,14 +79,14 @@ in Studio. Ending the ARE session does not cancel those diagnostic jobs.
    Use **Cancel job** when needed; completed jobs remain in the run history.
    **All runs** includes runs from every recipe and older runs without a linked
    library recipe.
-6. Open the recipe's **Results** tab, or select **Results** on a run, to explore ESMValTool's
-   generated HTML report in a full-width workspace. Its filters and relative
-   links remain available; **Open in new tab** opens the report separately.
-   Switch to **Files** to filter or search individual outputs. Images and PDF
-   pages render inside Studio; YAML, provenance and other text files show as
-   text. **Download file** returns the original file, including NetCDF data or
-   a complete PDF. Report links expire after one hour; **Refresh results** or
-   **Report home** renews them.
+6. Open the recipe's **Results** tab, or select **Results** on a run, to explore
+   the figure gallery. Report information appears above the figures; search
+   captions and filter by diagnostic or format. Click a figure for an enlarged
+   view, zoom, PDF pages, and original figure or provenance downloads. Figures
+   load through Studio's authenticated API without navigating to Jupyter links.
+   **Refresh results** or **Reload gallery** updates the collection. Runs without
+   a report still show their available figures. Switch to **Files** to inspect
+   text, provenance and data outputs or download the original report.
 
 The landing page shows a searchable recipe gallery with titles and example
 figures. Select a card to open its recipe. Studio displays the logo and a loading

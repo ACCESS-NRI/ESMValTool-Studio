@@ -68,8 +68,9 @@ in **Results** or **Logs** within the run workspace, with the same selected run
 retained between views.
 **Logs** shows standard output and standard error separately, with an optional
 follow-output setting. Active runs refresh every 30 seconds while a run tab is
-visible; switching to editing or another page pauses polling. **Results** embeds
-the ESMValTool report without reloading it on log updates. Use **Files** to view
+visible; switching to editing or another page pauses polling. **Results** presents a dedicated figure gallery with the report’s title, description,
+authors and references above the figures. Click a figure to open its captioned viewer;
+search captions and filter by diagnostic or format without leaving Studio. Use **Files** to view
 plots (including paged PDFs), inspect text/provenance, and download results.
 Include the run's filesystem in ARE **Storage** to read results.
 
@@ -291,7 +292,7 @@ This is a view of the **selected files**, not a claim about every effective runt
 3. Set walltime, CPUs, memory, jobfs and storage. Include every `/g/data` and `/scratch` project used by the executable, recipe data and output in **Storage**. Modern ESMValCore uses **Config directory**; older installations may require **Config file**. The connection check detects the runtime's format.
 4. Select **Review & check**. The GUI previews the PBS script and checks PBS, the executable, selected configuration, project data roots, installed diagnostic scripts and named preprocessor steps without uploading a recipe or submitting a job. Any environment setup command you entered also runs during the check. Review warnings about anything that could not be checked, then select **Queue job**. Authorized ARE users can monitor status and output in **Runs**, where a queued or running job can also be cancelled. Other users can monitor their submitted jobs with Gadi’s PBS tools.
 
-The GUI runs `esmvaltool run` inside a PBS job. It writes a copy of the current YAML to a unique directory under your working directory and directs results into that run's `output/` directory. Live logs and an exit-code marker remain with the run. Job records live in `.esmval-gui/` for local installations or `~/.local/state/esmvaltool-studio-are` on ARE. Run history and output previews are restricted to authorized ARE users; older SSH jobs retain their original transport. Open **Results** in the recipe workspace, **All results** from the main navigation, or **Results** on a run to explore ESMValTool’s generated `index.html` report in a full-width workspace. Choose **Files** for individual plot previews, provenance and downloads. Reports retain their relative links and interactive controls, and can also open in a separate browser tab. Local figures are embedded in the served report so they render inside the sandbox behind ARE’s authenticated proxy; the original HTML and figure files are unchanged. Previews allow up to 25 MB per image and 100 MB of embedded images per report; unavailable figures are noted in the report and can be inspected through **Files**. Report links expire after one hour; **Refresh results** or **Report home** renews them. The report’s external styles and scripts require access to the CDNs used by ESMValCore.
+The GUI runs `esmvaltool run` inside a PBS job. It writes a copy of the current YAML to a unique directory under your working directory and directs results into that run's `output/` directory. Live logs and an exit-code marker remain with the run. Job records live in `.esmval-gui/` for local installations or `~/.local/state/esmvaltool-studio-are` on ARE. Run history and output previews are restricted to authorized ARE users; older SSH jobs retain their original transport. Open **Results** in the recipe workspace, **All results** from the main navigation, or **Results** on a run to explore a dedicated figure gallery. Studio extracts the title, description, authors, references, diagnostic groups and captions from ESMValTool’s `index.html` as structured data. Search captions, variables or file names, filter by diagnostic or format, and click a figure for a larger view with previous/next navigation, actual-size zoom, PDF pages, and downloads of the original figure and its citation/provenance files. Figures load through Studio’s authenticated output API, so viewing them does not follow report links into a Jupyter token page. The gallery does not embed or execute the report HTML and needs no report CDN assets. Images load on demand, twelve figures per page, with the existing 25 MB preview limit per file. Missing or oversized previews show an explanation; original files remain downloadable. Runs without an HTML report still show their available figures. **Refresh results** or **Reload gallery** updates the collection. Choose **Files** to inspect individual data and text outputs. The original report and output files remain unchanged.
 
 ## Recipe monitor pilot
 
@@ -404,7 +405,8 @@ Use **Run of this recipe** in Results to choose a previous run. The pipeline and
 YAML views follow its saved snapshot when available. Runs without a YAML snapshot
 still have their own Results, Run history and Logs workspace. No saved runs shows
 an empty result view, without displaying another recipe's outputs. If a run has
-plots but no HTML report, Results opens Files automatically.
+plots but no HTML report, Results shows the available figures with file names until
+report captions and metadata become available.
 **Open current block recipe** in the editing views returns to the prepared
 definition. **Changes** compares the open YAML with the library or another saved
 version; historical snapshots default to the preceding available run. Snapshots
