@@ -2,13 +2,18 @@
 
 A GUI for browsing ESMValTool recipes, building preprocessor profiles, and submitting bounded PBS jobs to Gadi. Run it locally over SSH, or use NCI ARE for direct PBS submission and viewing diagnostic outputs.
 
-Studio opens on a recipe gallery with titles and example figures from the local
-ESMValTool documentation. Search by title or filename, filter the collection, and
-select a card to open its recipe workspace. In an authorized ARE session, cards
-open **Results** first, showing only that recipe's runs and outputs. **Recipes** returns to the gallery;
+Studio opens on a recipe gallery with titles from each recipe’s YAML and example figures from the local
+ESMValTool documentation. The library sidebar lists recipes alphabetically by title, with the file path underneath.
+Search for title words in any order (for example, `metrics southern` finds *Southern Ocean Metrics*),
+or search by path, variable name or CMIP code. Filter the collection and
+select a card to open its recipe workspace on **About this recipe**, the first tab.
+The **Pipeline** tab shows the recipe structure. In an authorized ARE session,
+**Results** shows only that recipe's runs and outputs. **Recipes** returns to the gallery;
 **Continue editing** reopens your current work. Recipes without a documented
 figure remain available. A centred logo and circular loading indicator appear
 while the library or a selected recipe loads.
+**Save recipe to file**, **Save as…**, **Export notebook**, and **Submit to Gadi** appear in the open
+recipe's header and apply to that recipe across its tabs.
 The browser's **Back** and **Forward** buttons revisit Studio views, recipe tabs,
 and evaluation panes without reloading the page or discarding current edits.
 Identical recipe files appear once, using the shortest library path. Recipes
@@ -16,8 +21,164 @@ with different contents remain separate even when their titles or figures match.
 Search by a copied recipe's folder to open that specific path and its run history.
 Use **Start here** for example and basic evaluation recipes, **Recently used**
 for recipes opened in this browser, and the star button to save **Favourites**.
+Variable lists pair concise readable labels with CMIP codes. Recipe cards and compact graph nodes retain
+CMIP codes; hover or keyboard focus reveals their full names. Variable details
+show declared units when available, otherwise clearly labelled CMIP6 reference
+units (not inferred output units). Unknown codes remain unchanged, with declared
+variable metadata used when available. Variable filters accept names and codes.
 Cards show the recipe description and declared variables. Figure badges identify
 images from the documentation; these are examples, not results from your run.
+
+## Diagnostic workspace
+
+In **Evaluation blocks**, choose **Diagnostic code** on a recipe card or result
+row to read its scripts directly. The same action is available in a shared
+recipe's result header, including for readers without private run access.
+This uses the same **Code & parameters** window as the recipe explorer, in
+read-only mode, with script selection, syntax highlighting, recipe parameters
+when available, copying and source downloads. Viewing does not change the
+recipe or run. Personal runs use their saved
+recipe references; the block's recipe gallery uses the latest run snapshot when
+available. Current installation or referenced-file code is labelled separately
+from published source copies. Shared CM3 blocks use their published diagnostic
+source mappings, including recipes without output files. Missing sources are
+reported explicitly; a shared recipe cannot grant access to a reader's private files.
+
+Choose **Diagnostics → Create custom diagnostic…** to bring your own Python
+analysis into the open recipe. The four-step wizard helps you:
+
+1. Name the diagnostic and describe its method.
+2. Connect existing variable inputs, define a new variable with a preprocessing
+   profile, or explicitly choose no data inputs. New variables inherit recipe-wide datasets.
+3. Import or paste a `.py` file, or use the editable scaffold. The guide explains
+   `run_diagnostic`, `cfg['input_data']`, recipe parameters, output locations and
+   provenance. Implement the scaffold's `calculate()` function before adding it.
+4. Review static checks and the updated recipe YAML, then **Add to recipe**.
+
+The wizard checks Python syntax without importing or executing your code.
+Syntax errors and `NotImplementedError` placeholders block creation; interface
+patterns and runtime dependencies are advisory checks, not a guarantee that the
+diagnostic runs or that its science is correct. Scientific validation and a test
+run with a small dataset remain necessary. See the
+[ESMValTool diagnostic authoring guide](https://docs.esmvaltool.org/en/latest/community/diagnostic.html).
+This wizard supports single Python files; supporting modules, data files and
+packages must be available on the execution host. R and NCL remain available
+through the existing script controls.
+
+Closing the wizard keeps its draft in the current tab until the recipe is replaced
+or the page reloads. Adding creates a local script revision and one undoable recipe
+edit. Use **Code & parameters** for later changes, then **Save recipe to file**.
+For SSH runs, copy the custom script to the execution host and update its recipe
+path: Studio does not automatically transfer custom scripts or supporting files.
+
+Open a recipe and select **Diagnostics** to see every diagnostic as a compact
+**Inputs → Diagnostic → Outputs** row. Click an input to inspect its datasets and preparation,
+**Method & settings** to read the diagnostic and edit its connections, or
+**Explore outputs** for documentation and results. One detail panel opens at a
+time, directly beneath its diagnostic. Output thumbnails open a larger preview
+with its caption. These are labelled documentation examples, not run results.
+Verified script associations take precedence over figure numbers. The Southern
+Ocean front plots use these associations because their documentation captions
+are swapped. Remaining numbered examples match diagnostics such as `Figure_1`;
+unassigned images appear separately as recipe documentation examples.
+Local YAML files open directly in this view. **Advanced tools** contains
+the YAML editor, complete recipe graph, preprocessor builder and export options.
+All recipe navigation tabs remain accessible from Diagnostics. Clicking outside
+an open detail panel closes it and retains pending component edits.
+
+**Code & parameters** opens an editor directly from a diagnostic. For diagnostics
+with multiple scripts, select which script to edit. Parameters retain their
+string, number, boolean or JSON types. **Apply changes** writes parameter edits
+to the YAML. Changed code is saved as an immutable local revision, and that
+script's YAML path is updated. The installed source and earlier revisions remain
+available, so Undo and Redo restore the corresponding script references.
+Python syntax is checked before saving; R and NCL code is saved without executing
+it. Code drafts survive closing the editor during the current browser session.
+The notebook exporter also includes the edited source.
+
+Copies are stored in `ESMVAL_GUI_SCRIPT_COPIES_DIR`, or in the Studio state
+directory under `script-copies` by default. A recipe referencing a local copy
+needs that file available on the execution host; SSH submission does not yet
+upload custom scripts or their supporting files automatically.
+
+Each input row retains its experiment, member and period. **Effective settings**
+shows the combined variable/dataset settings and the YAML source of each value;
+dataset values take precedence over variable values. **Edit dataset** targets
+that exact definition. Recipe-wide dataset edits affect every group that uses
+the definition. YAML links select the corresponding source line.
+
+Select a preprocessing profile for a variable group, or use **Edit preparation** to
+open the existing builder. Profiles are shared by name; the workspace shows
+how many groups use them. Core selects a profile for a whole variable group:
+conflicting dataset-level profile declarations are reported, and their
+assignment must be edited at the dataset definition. Different full pipelines
+need separate variable groups compatible with the diagnostic script.
+
+**Edit script & inputs** edits script parameters and selects input tasks with
+checkboxes. Missing tasks and dependency cycles are reported. Explicit task
+references follow diagnostic, script and variable-group renames; ambiguous
+wildcard changes are refused with an explanation. Editing a shared YAML alias
+creates a local definition instead of modifying the other alias locations.
+Unknown settings remain in the YAML and in each component's **Advanced YAML**
+editor. Changes use the existing Apply, Undo, Redo and Save controls.
+
+**Read the method** reads the installed Python module's docstring;
+**View code** opens the installed source. Expected scientific products and
+requirements are not inferred from filenames: consult the linked recipe
+documentation and examples, and use **Run results** for generated outputs.
+This view resolves declared structure, not input files, CMOR defaults, derived
+inputs or scientific compatibility. Recipes with duplicate keys remain readable
+but require YAML editing. The local Core source/catalogue defines the displayed
+semantics; validate against the target runtime before execution.
+
+For an editor-only example, open
+[`tests/fixtures/recipe_diagnostic_workspace.yml`](tests/fixtures/recipe_diagnostic_workspace.yml).
+It contains illustrative datasets and scripts and is not a runnable science recipe.
+
+## Export a recipe to Jupyter
+
+Open a recipe and select **Export notebook** to download an `.ipynb` using the
+current editor contents, including unsaved YAML edits. Open it in JupyterLab or
+Jupyter Notebook with a Python kernel. The notebook starts with **About this
+recipe**, including authors and references, followed by **Datasets →
+Preprocessing → Diagnostic calculations → Plots**. The exported notebook stands
+on its own without the original recipe YAML or a recipe dictionary at runtime.
+
+The notebook uses **ESMValCore directly**: editable `Dataset(...)` definitions
+include the inherited dataset and variable settings, `Dataset.load` loads Iris cubes, and
+explicit `esmvalcore.preprocessor` calls apply each profile. `loaded` and
+`processed` retain the cubes for inspection and plotting. Parameters, default
+step order and custom order are preserved; rerunning preprocessing starts from
+copies of the loaded cubes. Supplementary inputs such as cell-area weights are
+resolved during loading. Ungrouped multi-model statistics are supported.
+
+Python diagnostic scripts appear directly in editable code cells. Their CLI
+entry points become reference comments (with the original source preserved in cell metadata), and
+the next cell calls `main(cfg)` with metadata and NetCDF inputs created from the
+processed cubes. Run each source/invocation pair before moving to the next
+script. R and NCL scripts appear as reference text requiring adaptation to the
+Python kernel. Missing sources and unsupported entry points are clearly marked.
+Export does not run code or change the recipe's saved/unsaved state.
+
+Exported code never imports or invokes ESMValTool. Common metadata, saving,
+provenance and quickplot helpers are replaced with standalone code. Only the
+definitions needed by each diagnostic are included, immediately beside it;
+simple saving and plotting calls are expanded directly in the diagnostic.
+There is no separate generic diagnostic-helper section. Imports are converted structurally,
+including aliases and multiline imports. Diagnostics with unsupported helper
+imports, relative imports, dynamic loading or external execution appear as
+reference text only, with a conversion note and no executable invocation.
+The final section previews saved PNG/SVG plots and provides space to explore the cubes.
+The first cell also disables Core's optional discovery of the ESMValTool package
+for that kernel. Start with a fresh kernel if ESMValTool has already been loaded.
+
+Execution requires ESMValCore, Iris, Matplotlib, PyYAML and access to the
+selected data. Dataset files and auxiliary files are not embedded. Derived variables, grouped or
+special multi-dataset operations, per-dataset exclusions, loading-stage
+overrides and diagnostic ancestor chains need explicit notebook adaptation;
+unsupported operations stop rather than silently producing partial results.
+Set configuration directories in the first cell, then run cells individually.
+This version downloads the notebook; it does not launch a Jupyter server.
 
 ## GUI walkthrough
 
@@ -39,7 +200,7 @@ expanding **Advanced options** for the module settings:
 | --- | --- |
 | Module directories | `/apps/Modules/modulefiles /g/data/xp65/public/modules` |
 | Modules | `python3/3.11.7 esmvaltool-studio` |
-| Storage | Include `gdata/xp65`, your working directory's `scratch/PROJECT`, and any data/configuration filesystems needed |
+| Storage | Include `gdata/xp65` for Studio and the working directory’s filesystem. Add other projects only for files you want to browse in ARE. |
 | Python or Conda virtual environment base | Leave empty |
 | Conda environment | Leave empty |
 | Extra Jupyter arguments / Pre-script | Leave empty |
@@ -65,8 +226,9 @@ in **Results** or **Logs** within the run workspace, with the same selected run
 retained between views.
 **Logs** shows standard output and standard error separately, with an optional
 follow-output setting. Active runs refresh every 30 seconds while a run tab is
-visible; switching to editing or another page pauses polling. **Results** embeds
-the ESMValTool report without reloading it on log updates. Use **Files** to view
+visible; switching to editing or another page pauses polling. **Results** presents a dedicated figure gallery with the report’s title, description,
+authors and references above the figures. Click a figure to open its captioned viewer;
+search captions and filter by diagnostic or format without leaving Studio. Use **Files** to view
 plots (including paged PDFs), inspect text/provenance, and download results.
 Include the run's filesystem in ARE **Storage** to read results.
 
@@ -163,9 +325,25 @@ If **Queue job** fails, Studio keeps the error visible in the submission dialog 
 
 Use **Check Gadi connection** in the **Submit to Gadi** dialog. The Gadi account must have an NCI project, PBS access, an `esmvaltool` executable, and an ESMValTool user config with the data roots needed by the recipe. Set the executable path or a one-line environment setup command in the dialog if it is not already on `PATH`. The GUI never requests, receives, or stores the private key or passphrase. In the dialog, choose the remote working directory, storage projects, and config file or directory before submitting.
 
+For a short live demonstration, choose **Open ACCESS-NRI demo** in the recipe
+library, then **Submit to Gadi → Review & check → Queue job**. This bundled recipe
+plots BCC-ESM1 CMIP6 temperature for January 2000 and uses resource estimates from
+its parent Python example in Felicity's logs. It does not require the CMIP7 data
+now included in the upstream example. It needs a CMIP6 configuration pointing to
+`/g/data/oi10/replicas` and Cartopy data on `gdata/xp65`.
+
+Studio loads account defaults from `run-defaults.json` in `ESMVAL_GUI_STATE_DIR`
+(local default: `.esmval-gui`; ARE default: `~/.local/state/esmvaltool-studio-are`).
+Settings saves the compute project, runtime and configuration there. Account
+values take precedence over old browser values; recipe resource estimates stay
+per-run. Missing project, work directory or configuration is discovered when
+opening submission. A provisioned profile can supply all fields without a
+connection-check click. Compute projects are account-specific, not imposed on
+other users. ARE needs the working directory to stage the recipe and PBS script. The batch job requests its own runtime and data storage.
+
 The application is run from this checkout rather than installed as a Python package. If you update the checkout later, restart the server to load backend changes.
 
-Library recipes now pre-fill Gadi resources from the bundled RC4 run history
+Library recipes now pre-fill Gadi resources from Felicity Chun’s bundled RC4 run history
 (`/scratch/iq82/output_rc4`: 204 attempts covering 203 distinct recipe paths).
 **Pre-fill from recipe run history** is enabled when opening the submission
 dialog. The evidence panel shows the source, run outcome, measured usage and
@@ -194,9 +372,10 @@ absolute storage paths in the recipe. Runtime and working-directory mounts
 remain included by the PBS generator. The original runner's software and output
 paths are excluded from historical suggestions. Most stdout logs omit input
 paths, so the log-derived list is incomplete; configured alternative roots may
-include unused mounts, and symlink targets are not resolved. Review the resulting
-storage list and ensure those projects are available in ARE. The reviewed list
-is used for submission and shown in the updated PBS preview.
+include unused mounts, and symlink targets are not resolved. Studio checks the submitting account’s Unix groups for the compute project
+and every mount in the PBS request. It omits inaccessible historical and
+configured alternatives with a warning. A missing membership for a requested
+project blocks submission. The PBS preview shows the reviewed storage list.
 
 To refresh the bundled catalogue from a local copy of `.out`/`.err` files:
 
@@ -216,7 +395,7 @@ Select **New recipe** to build a recipe from scratch. The guided form asks for d
 
 When adding a dataset in either the new recipe builder or pipeline, use **Find on ESGF** to search by model name. Choose a project and optionally narrow by experiment, variable, or ensemble. Selecting a published record fills the editable dataset, project, experiment, ensemble, grid and MIP table fields. The new recipe builder also fills the first variable from the chosen record. Search includes current ESGF replicas and deduplicates identical records; it is a catalogue lookup, not a check that matching files exist on Gadi. Manual entry remains available if the index is unavailable or a dataset is not indexed. The default search node is DKRZ; set `ESMVAL_GUI_ESGF_SEARCH_URL` to a trusted ESGF Search API endpoint to use a different index.
 
-The **About this recipe** panel displays the recipe's full description, source path, authors, maintainers, projects and references. Author names and citation titles are resolved from the adjacent ESMValTool `config-references.yml` and `references/*.bibtex` files. When a matching Sphinx page exists, the panel adds its overview when it gives more detail, links to the page and displays an example figure from the local documentation. Set `ESMVAL_GUI_DOCS_ROOT=/path/to/doc/sphinx/source` if the documentation is elsewhere. Figures from pages covering several recipes are identified as shared examples. If the local documentation is unavailable, the recipe metadata remains visible without a figure.
+The **About this recipe** tab displays the recipe's full description, source path, authors, maintainers, projects and references. Author names and citation titles are resolved from the adjacent ESMValTool `config-references.yml` and `references/*.bibtex` files. When a matching Sphinx page exists, the panel adds its overview when it gives more detail, links to the page and displays an example figure from the local documentation. Set `ESMVAL_GUI_DOCS_ROOT=/path/to/doc/sphinx/source` if the documentation is elsewhere. Figures from pages covering several recipes are identified as shared examples. If the local documentation is unavailable, the recipe metadata remains visible without a figure.
 
 ## Native ACCESS-OM3 and ACCESS-CM3 runs
 
@@ -271,7 +450,7 @@ walltime and missing-file problems while keeping the full logs available.
 
 The **Pipeline** separates datasets, named preprocessor profiles, variables and diagnostics. Select any card to trace its connected path with lines and fade unrelated cards. The inspector edits common settings as fields; **Advanced YAML** handles nested or uncommon settings. Apply a change to update the in-memory recipe. You can rename variable groups, profiles and diagnostics. Profile renames update variable references, and diagnostic renames update `ancestors`. Dataset links include recipe-level datasets and diagnostic or variable `additional_datasets`. Repeated definitions of the same model and project appear as one dataset group; choose the specific definition in the inspector before editing it. Select a variable to assign a profile; select a profile and open the **Preprocessor builder** for guided step editing. The builder can create profiles, search the 60 configurable bricks in the adjacent ESMValCore source, show each brick's description and parameter documentation, add/update/remove steps, and enable custom order with move controls. In standard mode, steps are shown in ESMValCore's execution order. Click **Edit YAML** above the pipeline to edit the entire recipe directly. The pipeline updates as the YAML changes, and syntax or structure issues appear beside the editor. **Save recipe** (Ctrl/Cmd+S anywhere in the recipe editor) saves the current YAML to a local file. In browsers with file picker support, choose a location on the first save; subsequent saves update that file. **Open YAML** also remembers the opened file for saving. Use **Save as…** (Ctrl/Cmd+Shift+S) to choose another file. Library recipes and recovered drafts ask for a destination on their first save. The **Unsaved** marker clears only after the file is successfully written; cancelling or a failed save keeps your edits. Browsers without file picker support download a YAML copy and retain the recovery draft because download completion cannot be confirmed. Edited drafts are kept in this browser tab's session storage for recovery after a reload, and switching recipes warns before discarding edits.
 
-Select a diagnostic and click **View source** beside one of its scripts to inspect the Python, NCL, or R source with line numbers and a copy button. The viewer reads from the local ESMValTool `diag_scripts` directory next to the configured recipe collection. If a recipe points to a custom script or a different ESMValTool version, install the matching script locally and set `ESMVAL_GUI_RECIPE_ROOT` to its adjacent `recipes` directory.
+Select a diagnostic in **Overview graph** and click **View source** beside a script, or choose **Code & parameters** from its diagnostic bubble. Both open the same editable code and parameter view, with live syntax highlighting for Python, NCL and R, line numbers and **Copy source**. Highlighting runs locally with Pygments and needs no CDN or internet connection. Applying code changes creates a local script copy and updates the recipe; the installed script stays unchanged. Pending drafts follow the script between these views. Source is read from the local ESMValTool `diag_scripts` directory next to the configured recipe collection, or from copies created by Studio. Set `ESMVAL_GUI_RECIPE_ROOT` to the matching `recipes` directory when using a different installation. When viewing a saved evaluation run, Studio can also read absolute custom script paths recorded in that recipe snapshot, including scripts on mounted `/scratch` storage. This displays the current referenced file, not an archived copy of the code that ran. Code edits create local revisions and leave the referenced file and saved run recipe unchanged.
 
 Use the **+** button in any pipeline column to add a dataset, preprocessor profile, variable, or diagnostic. New datasets can apply to the whole recipe, one diagnostic, or one variable. Variables are added under a chosen diagnostic and can use an existing preprocessor. A new diagnostic can start with an optional script; add variables and further settings afterward in the pipeline or YAML editor. Changes remain in memory until you download the YAML.
 
@@ -286,9 +465,90 @@ This is a view of the **selected files**, not a claim about every effective runt
 1. Load or open a recipe. Review and edit it in the **Pipeline** and **YAML** tabs.
 2. Select **Submit to Gadi**, then **Check Gadi connection**. Local installations use your system SSH configuration; ARE uses PBS directly. The check detects the Gadi project, PBS and ESMValTool runtime when available.
 3. Set walltime, CPUs, memory, jobfs and storage. Include every `/g/data` and `/scratch` project used by the executable, recipe data and output in **Storage**. Modern ESMValCore uses **Config directory**; older installations may require **Config file**. The connection check detects the runtime's format.
-4. Select **Review & check**. The GUI previews the PBS script and checks PBS, the executable, selected configuration, project data roots, installed diagnostic scripts and named preprocessor steps without uploading a recipe or submitting a job. Any environment setup command you entered also runs during the check. Review warnings about anything that could not be checked, then select **Queue job**. Authorized ARE users can monitor status and output in **Runs**, where a queued or running job can also be cancelled. Other users can monitor their submitted jobs with Gadi’s PBS tools.
+4. Select **Review & check**. Studio checks recipe structure, PBS availability, staging permissions and Unix group membership on the submitting host. It inspects visible configuration and installation metadata. Missing session access to runtime or input files produces a warning. The batch job runs the selected environment setup and opens its inputs. Review any warnings and select **Queue job**. Authorized ARE users can monitor status and output in **Runs**, where a queued or running job can also be cancelled. Other users can monitor their submitted jobs with Gadi’s PBS tools.
 
-The GUI runs `esmvaltool run` inside a PBS job. It writes a copy of the current YAML to a unique directory under your working directory and directs results into that run's `output/` directory. Live logs and an exit-code marker remain with the run. Job records live in `.esmval-gui/` for local installations or `~/.local/state/esmvaltool-studio-are` on ARE. Run history and output previews are restricted to authorized ARE users; older SSH jobs retain their original transport. Open **Results** in the recipe workspace, **All results** from the main navigation, or **Results** on a run to explore ESMValTool’s generated `index.html` report in a full-width workspace. Choose **Files** for individual plot previews, provenance and downloads. Reports retain their relative links and interactive controls, and can also open in a separate browser tab. Local figures are embedded in the served report so they render inside the sandbox behind ARE’s authenticated proxy; the original HTML and figure files are unchanged. Previews allow up to 25 MB per image and 100 MB of embedded images per report; unavailable figures are noted in the report and can be inspected through **Files**. Report links expire after one hour; **Refresh results** or **Report home** renews them. The report’s external styles and scripts require access to the CDNs used by ESMValCore.
+The GUI runs `esmvaltool run` inside a PBS job. It writes a copy of the current YAML to a unique directory under your working directory and directs results into that run's `output/` directory. Live logs and an exit-code marker remain with the run. Job records live in `.esmval-gui/` for local installations or `~/.local/state/esmvaltool-studio-are` on ARE. Run history and output previews are restricted to authorized ARE users; older SSH jobs retain their original transport. Open **Results** in the recipe workspace, **All results** from the main navigation, or **Results** on a run to explore a dedicated figure gallery. Studio extracts the title, description, authors, references, diagnostic groups and captions from ESMValTool’s `index.html` as structured data. Search captions, variables or file names, filter by diagnostic or format, and click a figure for a larger view with previous/next navigation, actual-size zoom, PDF pages, and downloads of the original figure and its citation/provenance files. Figures load through Studio’s authenticated output API, so viewing them does not follow report links into a Jupyter token page. The gallery does not embed or execute the report HTML and needs no report CDN assets. Images load on demand, twelve figures per page, with the existing 25 MB preview limit per file. Missing or oversized previews show an explanation; original files remain downloadable. Runs without an HTML report still show their available figures. **Refresh results** or **Reload gallery** updates the collection. Choose **Files** to inspect individual data and text outputs. The original report and output files remain unchanged.
+
+## Share existing results
+
+In ARE, open **Evaluation blocks** and choose **Load a shared space…** from the
+**Space** selector. Enter a name and an existing project directory. Choose
+**Personal space** or a saved shared space from the same selector to switch
+collections without leaving Evaluation blocks.
+For CM3 outputs on `zv30`, an example is `/g/data/zv30/esmvaltool-results` with
+Unix group `zv30`; use the directory agreed with the project team. Include
+`gdata/zv30` in ARE **Storage**. Studio saves this choice for your account.
+
+The CM3 examples published on 8 December 2026 use that directory: **PD control**,
+**PI control**, **January 2025**, **August 2025**, **January 2026**, and **June 2026**.
+Each shared block contains its 21-recipe roster and available results, including
+failed outcomes; entries without outputs or confirmed exit status remain
+**unknown**. In **Evaluation blocks → Space → Load a shared space…**, enter
+`/g/data/zv30/esmvaltool-results`; leave the group blank for viewing. The shared
+Studio installation also needs `gdata/xp65` in ARE Storage and xp65 membership.
+The copies are readable by `zv30` members and are independent of the publisher's
+private history and scratch directories. Each `studio-*` directory also contains
+`recipe-block.json` and saved YAML under `recipes/`. The **CM3 diagnostic source
+code** shared entry contains the diagnostic scripts, helpers, recipe-to-script
+mapping, source hashes and a downloadable archive. In an individual recipe's
+**Files** view, search for `diagnostic-source` to read its scripts or download
+`source-bundle.zip`. All sources, including code for recipes without outputs,
+are also under `/g/data/zv30/esmvaltool-results/diagnostic-sources`. The source
+manifest distinguishes verified campaign hashes from runtime source snapshots.
+Review account-specific configuration, native adapter and output paths before
+reusing those recipes.
+These are dated snapshots, so later runs need a new publication.
+
+To publish a completed run, open its **Results → Transfer results to a shared
+space**, select the saved destination and choose **Copy results**. The copy
+includes the run's complete `output/` tree: figures, reports, data and provenance.
+The source stays in place. Each transfer creates a new `studio-…` directory
+with a small portable manifest; it does not copy private job records, PBS scripts
+or logs outside `output/`. Files use mode 0640 and directories 2750 with the
+selected group. You must belong to that group, be able to write the destination,
+and the group must be able to browse it. Existing permissions are not changed.
+
+Share the **space directory path** with readers. In their own ARE Studio session,
+they choose **Evaluation blocks → Space → Load a shared space…**, using that path; the group
+field can be left blank for viewing. Readers can open the figure gallery, inspect
+files and download outputs without the original run, its private directory, or
+access to the Runs/Recipe monitor allowlist. They still need normal filesystem
+access to the shared project and its ARE storage mount. This view lists results
+published by Studio, not arbitrary directories of historical output. **Forget
+bookmark** removes only the reader's saved choice, never shared files.
+
+Transfers continue if the browser closes, but the ARE session must stay running.
+Progress and failures appear beside the transfer controls. Partial copies are
+hidden until publication; failed transfers are cleaned up where possible. A
+server restart marks an unfinished transfer as interrupted; it is not resumed
+automatically. Its hidden `.studio-transfer-…` directory may require cleanup by
+the owner before retrying if storage is tight. Symbolic links and special files
+are rejected rather than copied outside the output tree. Runs must have a known
+finished, failed or cancelled state before transfer. Up to two transfers can run
+at once per server.
+
+To share a **full evaluation block**, open **Evaluation blocks → Runs & results**,
+choose the evaluation run, and expand **Share this evaluation block**. Select a
+saved space and choose **Copy all N recipes**. This includes every recipe in that
+run, regardless of the current result filter or page. Each historical evaluation
+run is a separate snapshot; the editable block definition and other run versions
+are not changed or included.
+
+The shared block contains its name, description, release label, evaluation date,
+recipe outcomes and all available output files. Failed, blocked, unsubmitted and
+empty recipes remain in the summary with their outcome or an explanation.
+Studio rechecks submitted jobs before copying; active or uncertain jobs must be
+resolved first. An inaccessible output or failed copy prevents publication of
+the whole new block. Private job settings, scheduler logs and preflight error
+details are not added to the shared summary.
+
+Readers select a shared space in **Evaluation blocks**, open a block in the
+sidebar, and use the same **Recipes**, **Definition**, and **Runs & results**
+tabs as personal blocks. Shared snapshots are read-only, with output previews,
+outcome counters, and **Gallery**/**Table** views. Select a recipe to view its
+figure gallery and files; **Back to evaluation block** returns to the collection.
+**Export report JSON** exports the full recipe roster and outcomes. Original run
+directories and the publisher's private evaluation history are not required.
 
 ## Recipe monitor pilot
 
@@ -339,7 +599,8 @@ Open **Settings** in the main Studio navigation to set the **Default Gadi comput
 project** for single recipes, selected batches and Run all. The chosen project
 is shown in the navigation and in each submission review. Changing the compute
 project in either Settings or the run dialog updates the shared default and
-requires a new preflight review. It is saved in this browser for this Studio URL;
+requires a new preflight review. It is saved in the Studio account state directory and restored across browsers
+and new ARE sessions;
 existing queued/running jobs retain their submitted project. Working directory
 and storage remain separate run settings.
 
@@ -356,8 +617,8 @@ Choose **Gadi analysis3 version** to list and select an available module from
 Gadi. **Reload versions** refreshes the list. The selection applies to both
 preflight and submission, replaces a previously selected executable or setup
 command, and is recorded with the job. The PBS script loads the chosen module
-in a fresh module environment and includes `gdata/xp65` storage. On ARE, that
-filesystem must also be mounted in the interactive session. See the
+in a fresh module environment and includes `gdata/xp65` storage. The shared
+Studio installation also uses that mount in ARE. See the
 [ACCESS analysis3 environment guide](https://docs.access-hive.org.au/getting_started/environments/)
 for the module and storage requirements. **Current / custom environment** keeps
 the editable runtime settings in the submission dialog.
@@ -371,9 +632,9 @@ the same per-job resources, configuration and analysis3 version. Monitor runs
 use library YAML snapshots; unsaved editor changes are not included.
 
 The dialog lists the exact recipes and resource settings. **Review & check**
-checks every recipe without submitting any jobs. Fix or remove blocked recipes
-and check again; changing the runtime or resources also requires another review.
-Then **Queue N jobs** submits the reviewed recipes sequentially. Keep the tab
+checks every recipe without submitting any jobs. Each row shows its result.
+**Queue N ready jobs** submits the ready recipes sequentially. Blocked recipes
+remain in the selection for correction. Changing settings requires a fresh review. Keep the tab
 open until it finishes. **Stop after current requests** stops further checks or
 submissions; it does not cancel jobs already queued. Any submission failure
 stops the remaining batch and shows partial results. Studio does not retry an
@@ -401,7 +662,8 @@ Use **Run of this recipe** in Results to choose a previous run. The pipeline and
 YAML views follow its saved snapshot when available. Runs without a YAML snapshot
 still have their own Results, Run history and Logs workspace. No saved runs shows
 an empty result view, without displaying another recipe's outputs. If a run has
-plots but no HTML report, Results opens Files automatically.
+plots but no HTML report, Results shows the available figures with file names until
+report captions and metadata become available.
 **Open current block recipe** in the editing views returns to the prepared
 definition. **Changes** compares the open YAML with the library or another saved
 version; historical snapshots default to the preceding available run. Snapshots
@@ -431,6 +693,18 @@ to each recipe's results, logs and saved YAML. Switch between **Gallery** and
 while the panel is visible; **Refresh all statuses** updates the complete run.
 **Export report JSON** saves the current report. Passed means ESMValTool finished
 with exit code 0; it does not validate scientific correctness.
+
+Use **Remove block** to remove a saved block and all its evaluation run history,
+or **Remove run** to remove only the selected run. Recipe cards in **Recipes**
+offer **Remove from block**, which updates the saved selection while keeping
+historical runs. In a run's **Gallery** or **Table**, **Remove from run** removes
+only that recipe's entry from that run. Each action asks for confirmation.
+Empty blocks can be kept, but need a recipe before starting a new run.
+Removal never cancels PBS jobs or deletes library recipes, output files, job
+records or shared copies. Local snapshots are retained internally, and removed
+entries are excluded from evaluation history, counts, exports and submissions.
+Wait for active preflight checks and submissions to finish before removing a
+run or its entries; use **Stop further submissions** to stop the queue first.
 
 **Release test** selects every path in the loaded recipe library, including
 copied paths hidden by the ordinary gallery. Add a version label and choose the

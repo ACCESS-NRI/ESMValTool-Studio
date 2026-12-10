@@ -54,8 +54,10 @@ def dataset_facets(source: str) -> dict | None:
 class BlockInput(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default='', max_length=2000)
-    recipe_paths: list[str] = Field(min_length=1, max_length=1000)
+    recipe_paths: list[str] = Field(max_length=1000)
     dataset_yaml: str = Field(default='', max_length=10000)
+    recipe_sources: dict[str, str] = Field(default_factory=dict, max_length=1000)
+    recipe_settings: dict[str, remote.RemoteSettings] = Field(default_factory=dict, max_length=1000)
     output_dir: str = Field(min_length=1, max_length=1000)
     visibility: Literal['private', 'shared'] = 'private'
     shared_group: str = Field(default='', max_length=64)
@@ -94,6 +96,12 @@ class BlockInput(BaseModel):
 
     @model_validator(mode='after')
     def sharing_valid(self):
+        if (set(self.recipe_sources) | set(self.recipe_settings)) - set(self.recipe_paths):
+            raise ValueError('Saved recipes and settings must belong to this block')
+        if any(not source.strip() or len(source.encode()) > recipes.MAX_RECIPE_BYTES for source in self.recipe_sources.values()):
+            raise ValueError('Saved recipe is empty or exceeds the recipe size limit')
+        if sum(len(source.encode()) for source in self.recipe_sources.values()) > 16 * 1024 * 1024:
+            raise ValueError('Saved block recipes exceed 16 MiB')
         if self.visibility == 'shared' and not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}', self.shared_group):
             raise ValueError('Choose the Unix group that will read shared outputs')
         if self.visibility == 'private':
@@ -133,6 +141,8 @@ def _read(path: Path):
         data = json.loads(path.read_text(encoding='utf-8'))
         if not isinstance(data, dict):
             raise ValueError('Invalid evaluation record')
+        if data.get('removed_at'):
+            raise FileNotFoundError('Evaluation not found')
         return data
     except FileNotFoundError as exc:
         raise FileNotFoundError('Evaluation not found') from exc
@@ -147,6 +157,11 @@ def save_block(state: Path, spec: BlockInput, block_id: str | None = None):
         previous = _read(block_path(state, block_id)) if block_id else {}
         if previous.get('source_kind') == 'existing_runs':
             raise ValueError('This block tracks existing jobs; its submitted recipe snapshots are read-only')
+        # Older open tabs must not erase saved sources/settings they do not know about.
+        retained = {key: {path: value for path, value in previous.get(key, {}).items() if path in spec.recipe_paths}
+                    for key in ('recipe_sources', 'recipe_settings') if key not in spec.model_fields_set}
+        if retained:
+            spec = BlockInput(**{**spec.model_dump(), **retained})
         block_id = block_id or uuid.uuid4().hex[:12]
         value = {**spec.model_dump(), 'id': block_id, 'created_at': previous.get('created_at', now()), 'updated_at': now()}
         _write(block_path(state, block_id), value)
@@ -169,9 +184,73 @@ def run_path(state: Path, run_id: str):
 
 def _source_path(state: Path, run_id: str, index: int):
     record = _read(run_path(state, run_id))
-    if index < 0 or index >= len(record['items']):
-        raise FileNotFoundError('Evaluation recipe not found')
+    _run_item(record, index)
     return run_path(state, run_id).parent / f'{index}.yml'
+
+
+def _run_item(record: dict, index: int):
+    if index < 0 or index >= len(record['items']) or record['items'][index].get('removed_at'):
+        raise FileNotFoundError('Evaluation recipe not found')
+    return record['items'][index]
+
+
+def _ensure_removable(state: Path, run_id: str):
+    path = run_path(state, run_id)
+    worker = _WORKERS.get(str(path))
+    checking = any(Path(source).parent == path.parent and operation.locked()
+                   for (source, _), operation in _OPERATIONS.items())
+    if (worker and worker.is_alive()) or checking:
+        raise ValueError('Wait for preflight checks and submissions to finish before removing this evaluation')
+
+
+def remove_run(state: Path, run_id: str):
+    with _LOCK:
+        path = run_path(state, run_id)
+        record = _read(path)
+        _ensure_removable(state, run_id)
+        # Keep snapshots and stable identifiers; removal never touches PBS or outputs.
+        record.update(removed_at=now(), stop_requested=True)
+        _write(path, record)
+    return {'id': run_id}
+
+
+def remove_block(state: Path, block_id: str):
+    with _LOCK:
+        path = block_path(state, block_id)
+        block = _read(path)
+        runs = list_runs(state, block_id)
+        for run in runs:
+            _ensure_removable(state, run['id'])
+        for run in runs:
+            remove_run(state, run['id'])
+        block['removed_at'] = now()
+        _write(path, block)
+    return {'id': block_id}
+
+
+def remove_block_recipe(state: Path, block_id: str, recipe_path: str):
+    with _LOCK:
+        path = block_path(state, block_id)
+        block = _read(path)
+        if recipe_path not in block['recipe_paths']:
+            raise FileNotFoundError('Evaluation recipe not found')
+        block['recipe_paths'] = [item for item in block['recipe_paths'] if item != recipe_path]
+        for key in ('recipe_sources', 'recipe_settings'):
+            block.get(key, {}).pop(recipe_path, None)
+        block['updated_at'] = now()
+        _write(path, block)
+        return block
+
+
+def remove_run_item(state: Path, run_id: str, index: int):
+    with _LOCK:
+        path = run_path(state, run_id)
+        record = _read(path)
+        item = _run_item(record, index)
+        _ensure_removable(state, run_id)
+        item['removed_at'] = record['updated_at'] = now()
+        _write(path, record)
+        return describe_run(state, run_id)
 
 
 def read_source(state: Path, run_id: str, index: int):
@@ -183,8 +262,28 @@ def read_source(state: Path, run_id: str, index: int):
     return source
 
 
-def prepared_recipe(root: Path, path: str, dataset_yaml: str):
-    original = recipes.read_library_recipe(root, path)
+def referenced_scripts(state: Path, run_id: str, index: int) -> frozenset[str]:
+    """Script references from an intact saved recipe, never from a browser draft."""
+    recipe = recipes.parse_recipe(read_source(state, run_id, index))
+    diagnostics = recipe.get('diagnostics')
+    paths = set()
+    if isinstance(diagnostics, dict):
+        for diagnostic in diagnostics.values():
+            scripts = diagnostic.get('scripts') if isinstance(diagnostic, dict) else None
+            if isinstance(scripts, dict):
+                for script in scripts.values():
+                    path = script.get('script') if isinstance(script, dict) else None
+                    if isinstance(path, str):
+                        paths.add(path)
+    return frozenset(paths)
+
+
+def prepared_recipe(root: Path | None, path: str, dataset_yaml: str, source: str | None = None):
+    if source is None and root is None:
+        raise ValueError('Recipe library is unavailable')
+    original = source if source is not None else recipes.read_library_recipe(root, path)
+    if not original.strip() or len(original.encode()) > recipes.MAX_RECIPE_BYTES:
+        raise ValueError('Saved recipe is empty or exceeds the recipe size limit')
     dataset = dataset_facets(dataset_yaml)
     if dataset is None:
         return original, original
@@ -199,12 +298,20 @@ def prepared_recipe(root: Path, path: str, dataset_yaml: str):
 
 def create_run(state: Path, block_id: str, base: remote.RemoteSettings,
                overrides: dict[str, remote.RemoteSettings] | None = None):
+    with _LOCK:
+        return _create_run(state, block_id, base, overrides)
+
+
+def _create_run(state: Path, block_id: str, base: remote.RemoteSettings,
+                overrides: dict[str, remote.RemoteSettings] | None = None):
     block = _read(block_path(state, block_id))
     if block.get('source_kind') == 'existing_runs':
         raise ValueError('This block tracks existing jobs. Create a recipe block to submit new jobs')
     spec = BlockInput(**block)
+    if not spec.recipe_paths:
+        raise ValueError('Select at least one recipe before starting a run')
     root = recipes.available_recipe_root()
-    if root is None:
+    if root is None and set(spec.recipe_paths) - set(spec.recipe_sources):
         raise ValueError('Recipe library is unavailable')
     overrides = overrides or {}
     if set(overrides) - set(spec.recipe_paths):
@@ -214,13 +321,13 @@ def create_run(state: Path, block_id: str, base: remote.RemoteSettings,
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=False)
     items = []
     for index, path in enumerate(spec.recipe_paths):
-        settings = (overrides.get(path) or base).model_copy(update={
+        settings = (overrides.get(path) or spec.recipe_settings.get(path) or base).model_copy(update={
             'work_dir': spec.output_dir, 'output_visibility': spec.visibility, 'output_group': spec.shared_group})
         remote.validate_resources(settings)
         item = {'index': index, 'path': path, 'phase': 'pending', 'settings': settings.model_dump(),
                 'run_id': uuid.uuid4().hex[:12], 'checks': [], 'error': ''}
         try:
-            original, prepared = prepared_recipe(root, path, spec.dataset_yaml)
+            original, prepared = prepared_recipe(root, path, spec.dataset_yaml, spec.recipe_sources.get(path))
             item.update(source_sha256=hashlib.sha256(original.encode()).hexdigest(),
                         prepared_sha256=hashlib.sha256(prepared.encode()).hexdigest())
             source_path = target.parent / f'{index}.yml'
@@ -239,7 +346,7 @@ def _update_item(state: Path, run_id: str, index: int, **changes):
     with _LOCK:
         path = run_path(state, run_id)
         record = _read(path)
-        record['items'][index].update(changes)
+        _run_item(record, index).update(changes)
         record['updated_at'] = now()
         _write(path, record)
         return record
@@ -254,12 +361,12 @@ def check_item(state: Path, run_id: str, index: int, check):
     with operation:
         with _LOCK:
             record = _read(run_path(state, run_id))
-            item = record['items'][index]
+            item = _run_item(record, index)
             worker = _WORKERS.get(str(run_path(state, run_id)))
             if (worker and worker.is_alive()) or item['phase'] in ('submitting', 'submitted', 'submission_unknown'):
                 raise ValueError('A queued recipe cannot be checked or submitted again in this run')
             if not path.is_file():
-                return describe_run(state, run_id)['items'][index]
+                return describe_item(state, run_id, index)
             _update_item(state, run_id, index, phase='checking', error='')
         try:
             result = check(read_source(state, run_id, index), remote.RemoteSettings(**item['settings']))
@@ -267,7 +374,7 @@ def check_item(state: Path, run_id: str, index: int, check):
                          checks=result['checks'], settings=result.get('settings', item['settings']), checked_at=now())
         except (ValueError, RuntimeError, OSError) as exc:
             _update_item(state, run_id, index, phase='blocked', error=str(exc), checked_at=now())
-    return describe_run(state, run_id)['items'][index]
+    return describe_item(state, run_id, index)
 
 
 def item_status(item: dict, job: dict | None):
@@ -289,6 +396,7 @@ def item_status(item: dict, job: dict | None):
 
 def describe_run(state: Path, run_id: str):
     record = _read(run_path(state, run_id))
+    record['items'] = [item for item in record['items'] if not item.get('removed_at')]
     counts = {key: 0 for key in ('passed', 'failed', 'blocked', 'active', 'ready', 'not_run', 'checking', 'unknown', 'submission_unknown', 'cancelled')}
     for item in record['items']:
         job = None
@@ -306,6 +414,13 @@ def describe_run(state: Path, run_id: str):
     record['counts'] = counts
     record['total'] = len(record['items'])
     return record
+
+
+def describe_item(state: Path, run_id: str, index: int):
+    for item in describe_run(state, run_id)['items']:
+        if item['index'] == index:
+            return item
+    raise FileNotFoundError('Evaluation recipe not found')
 
 
 def list_runs(state: Path, block_id: str):
@@ -328,7 +443,7 @@ def recipe_history(state: Path, block_id: str, recipe_path: str):
     for run in list_runs(state, block_id):
         record = _read(run_path(state, run['id']))
         for item in record['items']:
-            if item['path'] != recipe_path:
+            if item.get('removed_at') or item['path'] != recipe_path:
                 continue
             job = None
             try:
@@ -351,7 +466,7 @@ def _submit_ready(state: Path, run_id: str):
                 item = record['items'][index]
                 if record['stop_requested']:
                     break
-                if item['phase'] != 'ready':
+                if item.get('removed_at') or item['phase'] != 'ready':
                     continue
                 # Persist the claim before qsub: interrupted or ambiguous submissions
                 # are never retried, even after the ARE process restarts.
@@ -362,6 +477,8 @@ def _submit_ready(state: Path, run_id: str):
                                     title=item['path'], recipe_path=item['path'], run_id=item['run_id'],
                                     evaluation_id=run_id, evaluation_block_id=record['block_id'])
                 _update_item(state, run_id, index, phase='submitted', job_id=job['id'])
+            except remote.SubmissionBlocked as exc:
+                _update_item(state, run_id, index, phase='blocked', error=str(exc))
             except Exception as exc:
                 _update_item(state, run_id, index, phase='submission_unknown', error=str(exc))
                 # A timeout may have reached PBS. Stop the queue and require review.
@@ -383,9 +500,10 @@ def queue_run(state: Path, run_id: str):
         record = _read(path)
         if record['block'].get('source_kind') == 'existing_runs':
             raise ValueError('This block tracks existing jobs; no new jobs can be queued')
-        if any(item['phase'] in ('pending', 'checking') for item in record['items']):
+        items = [item for item in record['items'] if not item.get('removed_at')]
+        if any(item['phase'] in ('pending', 'checking') for item in items):
             raise ValueError('Check every recipe before queueing the ready recipes')
-        if not any(item['phase'] == 'ready' for item in record['items']):
+        if not any(item['phase'] == 'ready' for item in items):
             raise ValueError('No checked recipes are ready to submit')
         record.update(submission_active=True, stop_requested=False)
         _write(path, record)
@@ -406,10 +524,11 @@ def stop_queue(state: Path, run_id: str):
 
 def refresh_run(state: Path, run_id: str, indices: list[int]):
     record = describe_run(state, run_id)
-    if any(index < 0 or index >= len(record['items']) for index in indices):
+    items = {item['index']: item for item in record['items']}
+    if any(index not in items for index in indices):
         raise ValueError('Invalid recipe index')
     def refresh(index):
-        item = record['items'][index]
+        item = items[index]
         if item['job']:
             try:
                 remote.refresh_status(state, item['run_id'])

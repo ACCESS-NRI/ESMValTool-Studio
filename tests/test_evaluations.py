@@ -78,6 +78,141 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(ev.recipe_history(self.state, self.block['id'], 'copies/recipe_a.yml'), [])
         self.assertEqual(ev.recipe_history(self.state, self.block['id'], 'missing.yml'), [])
 
+    def test_remove_block_hides_its_runs_and_preserves_jobs_and_files(self):
+        first, second = self.make_run(), self.make_run()
+        other = self.make_run(self.spec.model_copy(update={'name': 'Keep'}))
+        job = {'id': first['items'][0]['run_id'], 'evaluation_id': first['id']}
+        job_path = self.state / (job['id'] + '.json')
+        ev._write(job_path, job)
+        output = self.root / 'outputs' / 'plot.png'
+        output.parent.mkdir(); output.write_bytes(b'output')
+        snapshot = ev._source_path(self.state, first['id'], 0)
+        with patch.object(remote, 'cancel') as cancel:
+            ev.remove_block(self.state, self.block['id'])
+            cancel.assert_not_called()
+        self.assertEqual([block['id'] for block in ev.list_blocks(self.state)], [other['block_id']])
+        self.assertEqual(ev.list_runs(self.state, self.block['id']), [])
+        for run in (first, second):
+            with self.assertRaises(FileNotFoundError): ev.describe_run(self.state, run['id'])
+            with self.assertRaises(FileNotFoundError): ev.read_source(self.state, run['id'], 0)
+        with self.assertRaises(FileNotFoundError): ev.create_run(self.state, self.block['id'], self.settings)
+        with self.assertRaises(FileNotFoundError): ev.save_block(self.state, self.spec, self.block['id'])
+        self.assertEqual(snapshot.read_text(), SOURCE)
+        self.assertEqual(ev._read(job_path), job)
+        self.assertEqual(output.read_bytes(), b'output')
+        self.assertEqual((self.library / 'recipe_a.yml').read_text(), SOURCE)
+        self.assertEqual(ev.describe_run(self.state, other['id'])['total'], 2)
+
+    def test_remove_run_only_removes_that_run_from_history(self):
+        first, second = self.make_run(), self.make_run()
+        ev.remove_run(self.state, first['id'])
+        self.assertEqual([run['id'] for run in ev.list_runs(self.state, self.block['id'])], [second['id']])
+        self.assertEqual([run['id'] for run in ev.recipe_history(self.state, self.block['id'], 'recipe_a.yml')], [second['id']])
+        self.assertEqual(ev.list_blocks(self.state)[0], self.block)
+        with self.assertRaises(FileNotFoundError): ev.queue_run(self.state, first['id'])
+        with self.assertRaises(FileNotFoundError): ev.check_item(self.state, first['id'], 0, self.ready)
+
+    def test_removing_block_recipes_preserves_history_and_allows_empty_blocks(self):
+        run = self.make_run()
+        for path in self.spec.recipe_paths:
+            ev.remove_block_recipe(self.state, self.block['id'], path)
+        block = ev.list_blocks(self.state)[0]
+        self.assertEqual(block['recipe_paths'], [])
+        ev.save_block(self.state, ev.BlockInput(**block), block['id'])
+        self.assertEqual(ev.describe_run(self.state, run['id'])['total'], 2)
+        self.assertEqual(len(ev.recipe_history(self.state, block['id'], 'recipe_a.yml')), 1)
+        with self.assertRaisesRegex(ValueError, 'at least one recipe'):
+            ev.create_run(self.state, block['id'], self.settings)
+        with self.assertRaises(FileNotFoundError):
+            ev.remove_block_recipe(self.state, block['id'], 'missing.yml')
+        self.assertEqual((self.library / 'recipe_a.yml').read_text(), SOURCE)
+
+    def test_remove_item_preserves_indices_and_only_queues_remaining_recipes(self):
+        run = self.make_run()
+        removed = ev.remove_run_item(self.state, run['id'], 0)
+        self.assertEqual(removed['total'], 1)
+        self.assertEqual(removed['counts']['not_run'], 1)
+        self.assertEqual([item['index'] for item in removed['items']], [1])
+        self.assertEqual(ev.recipe_history(self.state, self.block['id'], 'recipe_a.yml'), [])
+        self.assertEqual(ev.list_blocks(self.state)[0]['recipe_paths'], self.spec.recipe_paths)
+        for index in (-1, 0, 2):
+            with self.assertRaises(FileNotFoundError): ev.read_source(self.state, run['id'], index)
+            with self.assertRaises(FileNotFoundError): ev.check_item(self.state, run['id'], index, self.ready)
+        with patch.object(app, 'STATE', self.state), patch.object(app, 'monitor_user', return_value='sample'):
+            self.assertEqual(app.evaluation_recipe(run['id'], 1)['yaml'], SOURCE)
+        self.assertEqual(ev.check_item(self.state, run['id'], 1, self.ready)['index'], 1)
+        job_id = run['items'][1]['run_id']
+        ev._write(self.state / (job_id + '.json'), {'id': job_id, 'evaluation_id': run['id']})
+        with patch.object(remote, 'refresh_status') as refresh:
+            ev.refresh_run(self.state, run['id'], [1])
+            refresh.assert_called_once_with(self.state, job_id)
+            with self.assertRaises(ValueError): ev.refresh_run(self.state, run['id'], [0])
+        with patch.object(remote, 'submit', return_value={'id': job_id}) as submit:
+            ev.queue_run(self.state, run['id']); self.wait(run)
+            self.assertEqual(submit.call_count, 1)
+            self.assertEqual(submit.call_args.kwargs['recipe_path'], 'recipe_b.yml')
+        empty = ev.remove_run_item(self.state, run['id'], 1)
+        self.assertEqual(empty['total'], 0)
+        self.assertTrue(all(count == 0 for count in empty['counts'].values()))
+        with self.assertRaisesRegex(ValueError, 'No checked recipes'):
+            ev.queue_run(self.state, run['id'])
+
+    def test_removal_is_supported_for_imported_blocks_and_recipes_without_snapshots(self):
+        run = self.make_run()
+        block = {**self.block, 'source_kind': 'existing_runs', 'recipe_paths': ['diagnostic_only/metrics']}
+        ev._write(ev.block_path(self.state, block['id']), block)
+        record = ev._read(ev.run_path(self.state, run['id']))
+        record['block'] = block
+        record['items'][0].update(path='diagnostic_only/metrics')
+        record['items'][0].pop('prepared_sha256')
+        ev._write(ev.run_path(self.state, run['id']), record)
+        self.assertEqual(ev.remove_block_recipe(self.state, block['id'], 'diagnostic_only/metrics')['recipe_paths'], [])
+        self.assertEqual(ev.remove_run_item(self.state, run['id'], 0)['total'], 1)
+        ev.remove_block(self.state, block['id'])
+        self.assertEqual(ev.list_blocks(self.state), [])
+
+    def test_removal_during_preflight_is_rejected_without_partial_block_removal(self):
+        earlier, run = self.make_run(), self.make_run()
+        entered, release = threading.Event(), threading.Event()
+        failures = []
+        def check(source, settings):
+            entered.set(); release.wait(timeout=5)
+            return self.ready(source, settings)
+        def work():
+            try: ev.check_item(self.state, run['id'], 0, check)
+            except Exception as exc: failures.append(exc)
+        worker = threading.Thread(target=work)
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(timeout=2))
+            for remove in (lambda: ev.remove_block(self.state, self.block['id']),
+                           lambda: ev.remove_run(self.state, run['id']),
+                           lambda: ev.remove_run_item(self.state, run['id'], 0)):
+                with self.assertRaisesRegex(ValueError, 'Wait for preflight'): remove()
+            self.assertEqual(ev.describe_run(self.state, earlier['id'])['total'], 2)
+        finally:
+            release.set(); worker.join(timeout=5)
+        self.assertFalse(worker.is_alive()); self.assertEqual(failures, [])
+        ev.remove_block(self.state, self.block['id'])
+
+    def test_removal_api_permissions_and_missing_records(self):
+        run = self.make_run()
+        with patch.object(app, 'STATE', self.state), patch.object(app, 'monitor_user', side_effect=HTTPException(403, 'Denied')):
+            for action in (lambda: app.evaluation_remove_run(run['id']),
+                           lambda: app.evaluation_remove_run_item(run['id'], 0),
+                           lambda: app.evaluation_remove_block(self.block['id'])):
+                with self.assertRaises(HTTPException) as caught: action()
+                self.assertEqual(caught.exception.status_code, 403)
+        self.assertEqual(ev.describe_run(self.state, run['id'])['total'], 2)
+        with patch.object(app, 'STATE', self.state), patch.object(app, 'monitor_user', return_value='sample'):
+            self.assertEqual(app.evaluation_remove_run_item(run['id'], 0)['total'], 1)
+            with self.assertRaises(HTTPException) as caught: app.evaluation_remove_run_item(run['id'], 0)
+            self.assertEqual(caught.exception.status_code, 404)
+            app.evaluation_remove_run(run['id'])
+            app.evaluation_remove_block(self.block['id'])
+            with self.assertRaises(HTTPException) as caught: app.evaluation_remove_block(self.block['id'])
+            self.assertEqual(caught.exception.status_code, 404)
+
     def test_snapshot_workspace_survives_missing_library_and_checks_integrity(self):
         run = self.make_run()
         (self.library/'recipe_a.yml').unlink()
@@ -206,6 +341,18 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(ev.describe_run(self.state,run['id'])['items'][1]['status'],'blocked')
         self.assertEqual(len(ev.list_runs(self.state,self.block['id'])),1)
 
+    def test_membership_change_before_staging_blocks_only_the_affected_item(self):
+        run = self.make_run()
+        self.check(run)
+        with patch.object(remote, 'submit', side_effect=[remote.SubmissionBlocked('Missing Unix group'), {'id': 'aabbccddeeff'}]) as submit:
+            ev.queue_run(self.state, run['id'])
+            self.wait(run)
+        items = ev.describe_run(self.state, run['id'])['items']
+        self.assertEqual(submit.call_count, 2)
+        self.assertEqual(items[0]['phase'], 'blocked')
+        self.assertEqual(items[0]['error'], 'Missing Unix group')
+        self.assertEqual(items[1]['phase'], 'submitted')
+
     def test_queue_requires_checks_and_never_retries_an_ambiguous_submission(self):
         run = self.make_run()
         with self.assertRaisesRegex(ValueError,'Check every recipe'): ev.queue_run(self.state,run['id'])
@@ -231,6 +378,9 @@ class EvaluationTests(unittest.TestCase):
             try:
                 ev.queue_run(self.state,run['id'])
                 with self.assertRaises(ValueError): ev.check_item(self.state,run['id'],1,self.ready)
+                with self.assertRaises(ValueError): ev.remove_run(self.state, run['id'])
+                with self.assertRaises(ValueError): ev.remove_run_item(self.state, run['id'], 1)
+                with self.assertRaises(ValueError): ev.remove_block(self.state, self.block['id'])
                 ev.stop_queue(self.state,run['id'])
             finally: release.set()
             self.wait(run)
@@ -280,7 +430,7 @@ class OutputVisibilityTests(unittest.TestCase):
             qsub=binary/'qsub'; qsub.write_text('#!/bin/bash\nbash "$1"\nprintf "12345.gadi-pbs\\n"\n'); qsub.chmod(0o700)
             with patch.dict(os.environ,{'PATH':str(binary)+os.pathsep+os.environ['PATH']}):
                 for visibility,mask in [('private',0o600),('shared',0o640)]:
-                    settings=remote.RemoteSettings(project='ab12',work_dir=str(root),esmvaltool_command=str(fake),
+                    settings=remote.RemoteSettings(project=group,work_dir=str(root),esmvaltool_command=str(fake),
                         output_visibility=visibility,output_group=group if visibility=='shared' else '',setup_command='umask 000')
                     # The sandbox's ancestors may be owner-only; access validation is tested separately.
                     with patch.object(remote,'shared_output_checks',return_value=[]):
@@ -296,8 +446,9 @@ class OutputVisibilityTests(unittest.TestCase):
     def test_shared_destination_and_group_are_checked_before_submit(self):
         settings=remote.RemoteSettings(project='ab12',work_dir='/definitely/missing',output_visibility='shared',output_group='missing_studio_group')
         self.assertEqual(remote.shared_output_checks(settings)[0]['level'],'error')
-        with tempfile.TemporaryDirectory() as tmp,patch.object(remote,'execute') as execute:
-            with self.assertRaises(ValueError): remote.submit(settings,SOURCE,Path(tmp))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(remote, 'submission_host', return_value={
+                'pbs': True, 'staging': True, 'groups': {'ab12'}, 'executable': ''}), patch.object(remote,'execute') as execute:
+            with self.assertRaisesRegex(ValueError, 'missing_studio_group'): remote.submit(settings,SOURCE,Path(tmp))
             execute.assert_not_called()
 
     @patch.dict(os.environ,{'ESMVAL_GUI_EXECUTION':'local'})

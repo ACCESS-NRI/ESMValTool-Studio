@@ -23,8 +23,9 @@ async def next_handler(_):
 class AuthTests(unittest.TestCase):
     def test_api_requires_token(self):
         for path in ("/api/health", "/api/config/remote", "/api/scripts", "/api/scripts/source",
+                     "/api/diagnostics/custom/template", "/api/diagnostics/custom/review", "/api/diagnostics/custom/create",
                      "/api/native/inspect", "/api/native/attach", "/api/native/recipe", "/api/recipe/remote",
-                     "/api/remote/preflight", "/api/remote/submit", "/api/docs",
+                     "/api/remote/defaults", "/api/demo/recipe", "/api/remote/preflight", "/api/remote/submit", "/api/docs",
                      "/api/recipe-monitor/access", "/api/recipe-monitor", "/api/recipe-monitor/analysis3",
                      "/api/evaluation-blocks", "/api/evaluation-blocks/preview", "/api/evaluation-runs/aabbccddeeff/queue",
                      "/api/jobs/aabbccddeeff/report"):

@@ -18,6 +18,10 @@ MAX_FILE_CHARS = 1_000_000
 MAX_TOTAL_CHARS = 3_000_000
 
 
+class InvalidConfiguration(ValueError):
+    """The selected YAML cannot serve as an ESMValCore configuration."""
+
+
 def _json_value(value, *, depth: int = 0, ancestors: frozenset[int] = frozenset()):
     if depth > 40:
         raise ValueError("Configuration nesting is too deep")
@@ -86,11 +90,11 @@ def inspect_files(files: list[dict[str, str]]) -> dict:
         try:
             parsed = yaml.safe_load(content)
         except yaml.YAMLError as exc:
-            raise ValueError(f"{name}: invalid YAML: {exc}") from exc
+            raise InvalidConfiguration(f"{name}: invalid YAML: {exc}") from exc
         if parsed is None:
             parsed = {}
         if not isinstance(parsed, dict):
-            raise ValueError(f"{name}: expected a mapping of configuration options")
+            raise InvalidConfiguration(f"{name}: expected a mapping of configuration options")
         parsed = _json_value(parsed)
         _merge(merged, parsed, (), name, origins, overrides)
         metadata.append({"name": name, "sections": list(parsed), "size": len(content)})

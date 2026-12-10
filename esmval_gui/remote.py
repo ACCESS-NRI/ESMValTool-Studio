@@ -77,6 +77,7 @@ class RemoteSettings(BaseModel):
     walltime: str = "00:20:00"
     jobfs_gb: int = Field(default=10, ge=1, le=400)
     storage: str = ""
+    suggested_storage: str = ""
     work_dir: str = ""
     esmvaltool_command: str = "esmvaltool"
     setup_command: str = ""
@@ -137,11 +138,11 @@ class RemoteSettings(BaseModel):
     @classmethod
     def validate_walltime(cls, value: str) -> str:
         match = re.fullmatch(r"(\d{2}):(\d{2}):(\d{2})", value)
-        if not match or int(match[2]) > 59 or int(match[3]) > 59 or int(match[1]) > 48:
+        if not match or int(match[2]) > 59 or int(match[3]) > 59 or not "00:00:00" < value <= "48:00:00":
             raise ValueError("Use HH:MM:SS walltime, at most 48 hours")
         return value
 
-    @field_validator("storage")
+    @field_validator("storage", "suggested_storage")
     @classmethod
     def validate_storage(cls, value: str) -> str:
         if value and not STORAGE_RE.fullmatch(value):
@@ -175,10 +176,6 @@ def validate_resources(settings: RemoteSettings) -> None:
         raise ValueError("NCI project is required")
     if not settings.work_dir:
         raise ValueError("Remote working directory is required")
-    if settings.queue.startswith("express") and settings.walltime > "02:00:00":
-        raise ValueError("Express jobs must request at most 2 hours")
-    if settings.ncpus == 1 and settings.memory_gb > 32:
-        raise ValueError("For a 1 CPU job, request at most 32 GB or increase CPUs")
     if settings.config_dir and settings.config_file:
         raise ValueError("Choose either a config directory or a config file")
     if settings.output_visibility == 'shared' and not settings.output_group:
@@ -210,25 +207,50 @@ def shared_output_checks(settings: RemoteSettings) -> list[dict]:
         return [{'level': 'error', 'label': 'Shared outputs', 'detail': str(exc)}]
 
 
-def check_local_paths(settings: RemoteSettings) -> list[dict]:
-    """Check visible mounts and write permissions without creating anything."""
-    checks = []
-    work = Path(settings.work_dir)
-    for path in (settings.work_dir, settings.config_dir, settings.config_file, settings.esmvaltool_command,
-                 "/g/data/xp65" if settings.analysis3_module else ""):
-        match = re.match(r"^/(g/data|scratch)/([A-Za-z0-9_-]+)(?:/|$)", path)
-        if match and not Path(f"/{match[1]}/{match[2]}").is_dir():
-            mount = f"{'gdata' if match[1] == 'g/data' else 'scratch'}/{match[2]}"
-            checks.append({"level": "error", "label": "ARE storage",
-                           "detail": f"{mount} is unavailable in this session. Include it in ARE Storage and launch a new session."})
-    parent = work
-    while not parent.exists() and parent != parent.parent:
-        parent = parent.parent
-    writable = parent.is_dir() and os.access(parent, os.W_OK | os.X_OK)
-    checks.append({"level": "ok" if writable else "error", "label": "Working directory",
-                   "detail": f"Can create runs under {work}" if writable else f"Cannot write under {work}. Check the path, ARE Storage mounts and permissions."})
-    checks.extend(shared_output_checks(settings))
-    return checks
+def path_mount(path: str) -> str:
+    match = re.match(r"^/(g/data|scratch)/([A-Za-z0-9_-]+)(?:/|$)", path)
+    if not match:
+        return ""
+    return f"{'gdata' if match[1] == 'g/data' else 'scratch'}/{match[2]}"
+
+
+def pbs_storage(settings: RemoteSettings, remote_dir: str = "") -> list[str]:
+    mounts = settings.storage.split("+")
+    if settings.analysis3_module:
+        mounts.append("gdata/xp65")
+    for path in (settings.work_dir, remote_dir, settings.esmvaltool_command, settings.config_file,
+                 settings.config_dir, settings.moppy_source):
+        mounts.append(path_mount(path))
+    return list(dict.fromkeys(filter(None, mounts)))
+
+
+def find_executable(command: str, allow_fallback: bool = True) -> str:
+    lookup = f'exe=$(command -v {shlex.quote(command)} 2>/dev/null || true); '
+    if command == "esmvaltool" and allow_fallback:
+        lookup += ('if [ -z "$exe" ] && [ -r "$HOME/.conda/environments.txt" ]; then '
+                   'while IFS= read -r env; do if [ -x "$env/bin/esmvaltool" ]; then '
+                   'exe="$env/bin/esmvaltool"; break; fi; done < "$HOME/.conda/environments.txt"; fi; ')
+    return lookup + 'printf "EXE=%s\\n" "$exe"'
+
+
+def submission_host(settings: RemoteSettings) -> dict:
+    """Check the qsub account and staging path without activating the job runtime."""
+    work = shlex.quote(settings.work_dir)
+    mount = path_mount(settings.work_dir)
+    storage_root = "/" + mount.replace("gdata/", "g/data/", 1) if mount else "/"
+    command = (
+        'command -v qsub >/dev/null && echo PBS=yes || echo PBS=no; '
+        'if groups=$(id -Gn); then printf "GROUPS=%s\\n" "$groups"; fi; '
+        f'p={work}; while [ ! -e "$p" ] && [ ! -L "$p" ] && [ "$p" != / ]; do '
+        'p=${p%/*}; p=${p:-/}; done; '
+        f'test -d {shlex.quote(storage_root)} && test -d "$p" && test -w "$p" && test -x "$p" '
+        '&& echo STAGING=yes || echo STAGING=no'
+    )
+    if not settings.setup_command:
+        command += "; " + find_executable(settings.esmvaltool_command)
+    values = dict(line.split("=", 1) for line in execute(settings.ssh_target, command).splitlines() if "=" in line)
+    return {"pbs": values.get("PBS") == "yes", "groups": set(values.get("GROUPS", "").split()),
+            "staging": values.get("STAGING") == "yes", "executable": values.get("EXE", "")}
 
 
 def runtime_setup(settings: RemoteSettings) -> str:
@@ -253,15 +275,7 @@ def script_for(settings: RemoteSettings, recipe_path: str, remote_dir: str) -> s
         f"#PBS -l jobfs={settings.jobfs_gb}GB",
         f"#PBS -l walltime={settings.walltime}",
     ]
-    storage = list(filter(None, settings.storage.split("+")))
-    if settings.analysis3_module and "gdata/xp65" not in storage:
-        storage.append("gdata/xp65")
-    for path in (remote_dir, settings.esmvaltool_command, settings.config_file, settings.config_dir, settings.moppy_source):
-        match = re.match(r"^/(g/data|scratch)/([A-Za-z0-9_-]+)(?:/|$)", path)
-        if match:
-            item = f"{'gdata' if match[1] == 'g/data' else 'scratch'}/{match[2]}"
-            if item not in storage:
-                storage.append(item)
+    storage = pbs_storage(settings, remote_dir)
     if storage:
         lines.append(f"#PBS -l storage={'+'.join(storage)}")
     lines += [
@@ -345,7 +359,7 @@ def ssh(host: str, command: str, data: str | None = None, timeout: int = 35) -> 
     return stdout
 
 
-def probe(host: str, command: str = "esmvaltool", setup: str = "", *, allow_fallback: bool = True) -> dict:
+def probe(host: str, command: str = "esmvaltool", setup: str = "", *, allow_fallback: bool = True, defaults_only: bool = False) -> dict:
     if not HOST_RE.fullmatch(host) or host.startswith("-"):
         raise ValueError("Invalid SSH host")
     if not COMMAND_RE.fullmatch(command):
@@ -353,14 +367,7 @@ def probe(host: str, command: str = "esmvaltool", setup: str = "", *, allow_fall
     if any(ch in setup for ch in "\r\n\0"):
         raise ValueError("Invalid setup command")
     preamble = f"set -e; {setup}; " if setup else ""
-    executable_check = f"command -v {shlex.quote(command)} 2>/dev/null || true; "
-    if command == "esmvaltool" and allow_fallback:
-        executable_check += (
-            'if ! command -v esmvaltool >/dev/null 2>&1 && test -r "$HOME/.conda/environments.txt"; then '
-            'while IFS= read -r env; do if test -x "$env/bin/esmvaltool"; then '
-            'printf "%s\\n" "$env/bin/esmvaltool"; break; fi; '
-            'done < "$HOME/.conda/environments.txt"; fi'
-        )
+    lookup = "" if defaults_only and setup else f"({preamble}{find_executable(command, allow_fallback)}); true"
     remote = (
         "printf 'HOME=%s\\nPROJECT=%s\\nUSER=%s\\n' \"$HOME\" \"$PROJECT\" \"$USER\"; "
         "command -v qsub >/dev/null && echo PBS=yes || echo PBS=no; "
@@ -370,24 +377,20 @@ def probe(host: str, command: str = "esmvaltool", setup: str = "", *, allow_fall
         'printf "CONFIG_FILE=%s\\n" "$HOME/.config/esmvaltool/config-user.yml"; '
         'elif test -f "$HOME/.esmvaltool/config-user.yml"; then '
         'printf "CONFIG_FILE=%s\\n" "$HOME/.esmvaltool/config-user.yml"; fi; '
-        + executable_check
+        'if test -n "$ESMVALTOOL_CONFIG_DIR"; then printf "CONFIG_DIR=%s\\n" "$ESMVALTOOL_CONFIG_DIR"; fi; '
+        + lookup
     )
-    raw = execute(host, preamble + remote)
+    raw = execute(host, remote)
     values = {}
     for line in raw.splitlines():
-        if "=" in line and line.split("=", 1)[0] in ("HOME", "PROJECT", "USER", "PBS", "CONFIG_FILE"):
+        if "=" in line and line.split("=", 1)[0] in ("HOME", "PROJECT", "USER", "PBS", "CONFIG_FILE", "CONFIG_DIR", "EXE"):
             key, value = line.split("=", 1)
             values[key.lower()] = value
-        elif line.startswith("/"):
-            values["esmvaltool_path"] = line
-    config_file = values.get("config_file")
-    if config_file and config_file.startswith("/"):
-        try:
-            roots = execute(host, f"grep -Eo '/g/data/[A-Za-z0-9_-]+' {shlex.quote(config_file)} | sort -u || true")
-            values["storage_paths"] = [path.replace("/g/data/", "gdata/", 1) for path in roots.splitlines()
-                                       if re.fullmatch(r"/g/data/[A-Za-z0-9_-]+", path)]
-        except RuntimeError:
-            values["storage_paths"] = []
+    executable = values.pop("exe", "")
+    if executable.startswith("/") and COMMAND_RE.fullmatch(executable):
+        values["esmvaltool_path"] = executable
+    if values.get("config_dir") or (defaults_only and setup):
+        values.pop("config_file", None)
     values["execution_mode"] = execution_mode()
     if values.get("esmvaltool_path", "").startswith("/"):
         try:
@@ -451,22 +454,21 @@ def inspect_scripts(host: str, executable: str, paths: list[str], setup: str = "
         raise ValueError(f"Could not inspect diagnostic scripts: {exc}") from exc
 
 
+class SubmissionBlocked(ValueError):
+    """The request failed a check before any upload or qsub attempt."""
+
+
 def submit(settings: RemoteSettings, recipe: str, state_dir: Path, title: str = "recipe.yml",
            *, recipe_path: str | None = None, run_id: str | None = None,
            evaluation_id: str | None = None, evaluation_block_id: str | None = None) -> dict:
-    validate_resources(settings)
-    from . import native
-    if native.has_native(recipe):
-        listing = native.inventory(settings, projects={f.get("project") for _, f in native.requests(recipe) if native.is_native(f)})
-        errors = [item["detail"] for item in native.check_requests(recipe, listing) if item["level"] == "error"]
-        if errors:
-            raise ValueError("Native input check failed: " + "; ".join(errors))
-        missing_storage = set(listing["storage"]) - set(settings.storage.split("+"))
-        if missing_storage:
-            raise ValueError("Review native storage before submission; add " + "+".join(sorted(missing_storage)))
-    sharing_errors = [check['detail'] for check in shared_output_checks(settings) if check['level'] == 'error']
-    if sharing_errors:
-        raise ValueError('; '.join(sharing_errors))
+    from .submission import review
+    try:
+        checks, settings = review(settings, recipe, submitting=True)
+    except (ValueError, RuntimeError, TimeoutError) as exc:
+        raise SubmissionBlocked(str(exc)) from exc
+    errors = [check["detail"] for check in checks if check["level"] == "error"]
+    if errors:
+        raise SubmissionBlocked(" ".join(errors))
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     run_id = run_id or uuid.uuid4().hex[:12]
     if not re.fullmatch(r'[a-f0-9]{12}', run_id) or (state_dir / f'{run_id}.json').exists():

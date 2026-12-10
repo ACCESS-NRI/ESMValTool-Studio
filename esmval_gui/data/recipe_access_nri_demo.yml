@@ -1,0 +1,35 @@
+# Short demonstration adapted from ESMValTool examples/recipe_python.yml.
+documentation:
+  title: 'ACCESS-NRI demo: January temperature map'
+  description: >-
+    A short live Studio demonstration using BCC-ESM1 CMIP6 historical temperature
+    for January 2000 on Gadi. Adapted from examples/recipe_python.yml, map diagnostic.
+    This demonstrates execution; it does not reproduce the full scientific recipe.
+  authors: [andela_bouwe, righi_mattia]
+  maintainer: [schlund_manuel]
+  references: [acknow_project]
+  projects: [esmval, c3s-magic]
+datasets:
+  - {project: CMIP6, dataset: BCC-ESM1, exp: historical, ensemble: r1i1p1f1, grid: gn}
+preprocessors:
+  to_degrees_c:
+    convert_units: {units: degrees_C}
+diagnostics:
+  map:
+    description: Global map of temperature in January 2000.
+    themes: [phys]
+    realms: [atmos]
+    variables:
+      tas:
+        preprocessor: to_degrees_c
+        exp: historical
+        frequency: mon
+        timerange: 2000/P1M
+        mip: Amon
+        caption: 'Global map of {long_name} in January 2000 according to {dataset}.'
+    scripts:
+      script1:
+        script: examples/diagnostic.py
+        quickplot: {plot_type: pcolormesh, cmap: RdYlBu_r}
+        cartopy_data_dir: /g/data/xp65/public/apps/cartopy-data
+        facet_used_for_labels: dataset

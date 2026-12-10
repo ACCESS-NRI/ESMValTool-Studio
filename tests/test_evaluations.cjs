@@ -29,6 +29,7 @@ function setup() {
   });
   vm.runInContext(app.slice(app.indexOf('function isRecipeView()'),app.indexOf('function setView(name)')),context);
   vm.runInContext(app.slice(app.indexOf('function recipeCardMarkup('),app.indexOf('function renderRecipeGallery(')),context);
+  vm.runInContext(app.slice(app.indexOf('function preflightDetails('),app.indexOf('function renderBatch(')),context);
   vm.runInContext(source,context);
   vm.runInContext(app.slice(app.indexOf('function restoreEvaluationWorkDir()'),app.indexOf('function openMonitorBatch(')),context);
   return {state,$,context,calls,ev:vm.runInContext('evaluationState',context)};
@@ -124,6 +125,7 @@ test('opening a definition includes the block dataset and keeps unsaved block ed
   assert.equal(await h.context.openEvaluationRecipe('a.yml'),true);
   assert.equal(h.calls[0].body.dataset_yaml,'dataset: New\nproject: CMIP6');
   assert.equal(h.state.yaml,'prepared');assert.equal(h.state.recipeBaseline,'library');
+  assert.equal(h.state.editorTab,'about');
   assert.equal(h.state.libraryPath,'a.yml');assert.equal(h.state.evaluationRecipe.blockName,'Draft');
   assert.equal(h.state.evaluationDirty,true);assert.deepEqual([...h.ev.selected],['a.yml']);
 });
@@ -209,12 +211,12 @@ test('clicking a diagnostic-only run figure opens that run’s results',async()=
   assert.equal(h.state.view,'recipe-results');assert.equal(h.state.editorTab,'results');assert.equal(selected,job.id);
 });
 
-test('recipe cards default to Results and the newest submitted run of that recipe',async()=>{
+test('opening Results selects the newest submitted run of that recipe',async()=>{
   const h=setup();h.ev.id='block';h.ev.selected=new Set(['a.yml','b.yml']);
   const newest={id:'new',index:0,prepared_sha256:'hash',job:{id:'new-job'},created_at:'2026-02-01'};
   h.context.api=async url=>url.includes('recipe-history')?{runs:[newest,{id:'old',index:0,job:{id:'old-job'}}]}:{yaml:'newest snapshot'};
   let selected;h.context.selectJob=async id=>{selected=id;};
-  assert.equal(await h.context.openEvaluationRecipe('a.yml'),true);
+  assert.equal(await h.context.openEvaluationRecipe('a.yml',null,'results'),true);
   assert.equal(h.state.editorTab,'results');assert.equal(selected,'new-job');
   assert.equal(h.state.yaml,'newest snapshot');
   assert.deepEqual([...h.state.evaluationRecipe.paths],['a.yml','b.yml']);
@@ -251,4 +253,134 @@ test('opening outputs without a YAML snapshot preserves the current dirty editor
   assert.equal(h.state.view,'recipe-results');assert.equal(h.state.yaml,'unsaved draft');assert.equal(h.state.dirty,true);
   assert.equal(h.state.evaluationRecipe.path,'previous.yml');
   assert.deepEqual([...h.state.resultRecipe.paths],['diagnostic_only/metrics','b.yml']);
+});
+
+function removalFixture() {
+  const h = setup();
+  const block = {id:'block',name:'Ocean',description:'',release_label:'',dataset_yaml:'',
+    recipe_paths:['a.yml','b.yml'],output_dir:'/scratch/ab12',visibility:'private',shared_group:''};
+  h.ev.blocks = [block]; h.context.selectEvaluation(block);
+  const run = {id:'run',block_id:block.id,block,created_at:'2026-01-01',total:2,
+    counts:{ready:2,passed:0,failed:0,blocked:0,active:0},
+    items:block.recipe_paths.map((path,index)=>({path,index,phase:'ready',status:'ready',settings:{},prepared_sha256:'hash'}))};
+  h.ev.run = run;
+  return {...h, block, run};
+}
+
+test('removal controls are available in the block gallery and both run views',()=>{
+  const h = removalFixture(); h.context.renderEvaluationRun();
+  assert.match(h.$('evaluationRecipeGallery').innerHTML,/data-evaluation-remove-recipe="a.yml"/);
+  assert.match(h.$('evaluationResultRows').innerHTML,/data-evaluation-remove-item="1"/);
+  assert.match(h.$('evaluationRunGallery').innerHTML,/data-evaluation-remove-item="1"/);
+  assert.equal(h.$('evaluationRemoveBlock').hidden,false);
+  assert.equal(h.$('evaluationRemoveRun').disabled,false);
+  h.run.submission_active = true; h.context.renderEvaluationRemoval();
+  assert.equal(h.$('evaluationRemoveRun').disabled,true);
+  assert.equal(h.$('evaluationRemoveBlock').disabled,true);
+});
+
+test('cancelled removal does not issue requests or change the selection',async()=>{
+  const h = removalFixture(); h.context.window.confirm=()=>false;
+  h.context.api=async()=>{throw Error('Must not issue a request');};
+  await h.context.removeEvaluationBlock();
+  await h.context.removeEvaluationRecipe('a.yml');
+  await h.context.removeEvaluationRun();
+  await h.context.removeEvaluationRun(0);
+  assert.equal(h.ev.blocks.length,1); assert.equal(h.ev.run,h.run);
+  assert.deepEqual([...h.ev.selected],['a.yml','b.yml']);
+});
+
+test('removing a saved block recipe persists only that removal and keeps other draft edits',async()=>{
+  const h = removalFixture(); h.$('evaluationName').value='Unsaved name'; h.state.evaluationDirty=true;
+  h.context.api=async(url,options)=>{
+    assert.equal(url,'/evaluation-blocks/block/recipes?recipe_path=a.yml'); assert.equal(options.method,'DELETE');
+    return {...h.block,recipe_paths:['b.yml']};
+  };
+  await h.context.removeEvaluationRecipe('a.yml');
+  assert.deepEqual([...h.ev.selected],['b.yml']);
+  assert.equal(h.$('evaluationName').value,'Unsaved name'); assert.equal(h.state.evaluationDirty,true);
+  assert.equal(h.ev.blocks[0].name,'Ocean'); assert.equal(h.ev.run,h.run);
+  assert.equal(h.ev.removing,false);
+});
+
+test('removing the last saved block recipe leaves an empty saved block and disables running',async()=>{
+  const h = removalFixture(); h.context.api=async()=>({...h.block,recipe_paths:[]});
+  h.ev.selected=new Set(['a.yml']);
+  await h.context.removeEvaluationRecipe('a.yml');
+  assert.equal(h.ev.selected.size,0); assert.equal(h.state.evaluationDirty,false);
+  assert.equal(h.$('evaluationRun').disabled,true); assert.equal(h.$('evaluationRunAgain').disabled,true);
+  assert.equal(h.ev.id,'block');
+});
+
+test('removing a run recipe updates counts without changing the block or opening the recipe',async()=>{
+  const h = removalFixture();
+  h.context.api=async(url,options)=>{
+    assert.equal(url,'/evaluation-runs/run/items/0'); assert.equal(options.method,'DELETE');
+    return {...h.run,total:1,counts:{...h.run.counts,ready:1},items:[h.run.items[1]]};
+  };
+  h.context.openEvaluationRecipe=()=>{throw Error('Removal must not open the recipe');};
+  await h.context.openEvaluationResult({target:{closest:selector=>selector==='[data-evaluation-remove-item]'?{dataset:{evaluationRemoveItem:'0'}}:null}});
+  assert.equal(h.ev.run.total,1); assert.equal(h.ev.run.items[0].index,1);
+  assert.deepEqual([...h.ev.selected],['a.yml','b.yml']);
+  assert.doesNotMatch(h.$('evaluationResultRows').innerHTML,/data-evaluation-remove-item="0"/);
+});
+
+test('removing the last run clears the displayed results and retains the block',async()=>{
+  const h = removalFixture();
+  h.context.api=async(url,options)=>{
+    h.calls.push({url,options});
+    if (options?.method==='DELETE') return {id:'run'};
+    assert.equal(url,'/evaluation-blocks/block/runs'); return {runs:[]};
+  };
+  await h.context.removeEvaluationRun();
+  assert.equal(h.calls[0].url,'/evaluation-runs/run');
+  assert.equal(h.ev.run,null); assert.equal(h.ev.id,'block');
+  assert.equal(h.$('evaluationRunDetails').hidden,true); assert.equal(h.$('evaluationRemoveRun').hidden,true);
+  assert.match(h.$('evaluationHistory').innerHTML,/No evaluation runs yet/);
+});
+
+test('removing the last block resets the workspace and failure keeps it intact',async()=>{
+  const h = removalFixture();
+  h.context.api=async()=>{throw Error('Wait for preflight checks');};
+  await h.context.removeEvaluationBlock();
+  assert.equal(h.ev.id,'block'); assert.equal(h.ev.run,h.run); assert.equal(h.ev.removing,false);
+  assert.match(h.$('evaluationStatus').textContent,/Wait for preflight/);
+  h.state.evaluationDirty=true;
+  h.context.api=async(url,options)=>{assert.equal(url,'/evaluation-blocks/block'); assert.equal(options.method,'DELETE'); return {};};
+  await h.context.removeEvaluationBlock();
+  assert.equal(h.ev.id,null); assert.equal(h.ev.run,null); assert.equal(h.ev.blocks.length,0);
+  assert.equal(h.state.evaluationDirty,false); assert.equal(h.$('evaluationRemoveBlock').hidden,true);
+});
+
+test('a delayed removal cannot replace a different selected run',async()=>{
+  const h = removalFixture(); let finish;
+  h.context.api=()=>new Promise(resolve=>{finish=resolve;});
+  const pending=h.context.removeEvaluationRun(0);
+  h.ev.version++; h.ev.run={...h.run,id:'other'};
+  finish({...h.run,total:1,items:[h.run.items[1]]}); await pending;
+  assert.equal(h.ev.run.id,'other'); assert.equal(h.ev.run.total,2);
+});
+
+test('an in-flight refresh cannot restore a removed recipe',async()=>{
+  const h = removalFixture(); let finish;
+  h.context.api=(url,options)=>options?.method==='DELETE'
+    ? Promise.resolve({...h.run,total:1,items:[h.run.items[1]]}) : new Promise(resolve=>{finish=resolve;});
+  const refreshing=h.context.refreshEvaluation();
+  await h.context.removeEvaluationRun(0);
+  finish(h.run); await refreshing;
+  assert.equal(h.ev.run.total,1); assert.equal(h.ev.run.items[0].index,1);
+});
+
+test('saved campaign sources and settings persist through duplication and preview',async()=>{
+  const h=setup();
+  h.context.selectEvaluation({id:'cm3',name:'CM3 PD',recipe_paths:['custom.yml'],recipe_sources:{'custom.yml':'saved yaml'},recipe_settings:{'custom.yml':{project:'iq82',config_dir:'/scratch/iq82/config'}},output_dir:'/scratch/iq82/reruns'});
+  assert.equal(h.context.evaluationDefinition().recipe_sources['custom.yml'],'saved yaml');
+  assert.equal(h.$('evaluationRunAgain').disabled,false);
+  h.context.post=async(url,body)=>{h.calls.push({url,body});return {yaml:body.recipe_source};};
+  h.context.api=async()=>({runs:[]});
+  await h.context.openEvaluationRecipe('custom.yml');
+  assert.equal(h.state.yaml,'saved yaml');
+  assert.equal(h.calls.at(-1).body.recipe_source,'saved yaml');
+  h.$('evaluationDuplicate').handlers.click();
+  assert.equal(h.context.evaluationDefinition().recipe_settings['custom.yml'].project,'iq82');
 });

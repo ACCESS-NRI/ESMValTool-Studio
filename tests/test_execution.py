@@ -38,7 +38,9 @@ class ExecutionTests(unittest.TestCase):
             root = Path(temporary)
             binary = root / "bin"
             binary.mkdir()
+            work_group = remote.path_mount(str(root)).partition("/")[2]
             scripts = {
+                "id": f'#!/bin/bash\necho ab12 {work_group}\n',
                 "qsub": '#!/bin/bash\nbash "$1"\nprintf "12345.gadi-pbs\\n"\n',
                 "qstat": '#!/bin/bash\necho "Job has expired" >&2\nexit 1\n',
                 "esmvaltool": '#!/bin/bash\nprintf "diagnostic output\\n"\nprintf "diagnostic warning\\n" >&2\nexit 7\n',
@@ -72,8 +74,7 @@ class ExecutionTests(unittest.TestCase):
     @patch.dict(os.environ, {"ESMVAL_GUI_EXECUTION": "local"})
     def test_missing_are_mount_is_actionable(self):
         settings = remote.RemoteSettings(project="ab12", work_dir="/scratch/nonexistent_studio_test/user/jobs")
-        checks = remote.check_local_paths(settings)
-        self.assertTrue(any(item["level"] == "error" and "ARE Storage" in item["detail"] for item in checks))
+        self.assertFalse(remote.submission_host(settings)["staging"])
 
 
 if __name__ == "__main__":

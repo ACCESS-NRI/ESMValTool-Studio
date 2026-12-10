@@ -124,6 +124,9 @@ globalThis.StudioUX = (() => {
     $('pendingEdits').scrollIntoView({block: 'nearest'});
   }
   function ensureApplied() {
+    if (globalThis.StudioDiagnosticEditor?.hasPending()) {
+      StudioDiagnosticEditor.review(); toast('Apply or reset the pending code and parameter edits first.', true); return false;
+    }
     captureEditor();
     if (!Object.keys(drafts).length) return true;
     reviewPending(); toast('Apply or discard pending component edits first.', true); return false;

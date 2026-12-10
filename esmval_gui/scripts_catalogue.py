@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import ast
+import json
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 
 import yaml
+from pygments import format as format_tokens
+from pygments.formatters import HtmlFormatter
+from pygments.lexers import get_lexer_by_name
 
 from .recipes import list_recipes
 
@@ -15,23 +19,59 @@ SCRIPT_EXTENSIONS = {".py": "Python", ".ncl": "NCL", ".r": "R"}
 MAX_SOURCE_BYTES = 512_000
 
 
-def read_source(root: Path | None, relative: str) -> dict:
-    """Read a diagnostic script from the local ESMValTool source tree."""
-    if root is None:
+def highlight_source(source: str, language: str) -> list[str]:
+    """Return escaped, independently wrapped HTML lines for the code viewer."""
+    if not source:
+        return []
+    lexer = get_lexer_by_name(language.lower())
+    # Bypass lexer preprocessing to retain blank lines, tabs and any UTF-8 BOM.
+    tokens = ((token, value) for _, token, value in lexer.get_tokens_unprocessed(source))
+    highlighted = format_tokens(tokens, HtmlFormatter(nowrap=True, classprefix="syntax-"))
+    # HtmlFormatter ends each line with a newline, including an unterminated last line.
+    return highlighted.removesuffix("\n").split("\n")
+
+
+def read_source(root: Path | None, relative: str, copies_root: Path | None = None,
+                *, referenced_paths: frozenset[str] = frozenset()) -> dict:
+    """Read installed code, a local copy, or an authorized saved-run reference."""
+    if root is None and copies_root is None and not referenced_paths:
         raise FileNotFoundError("No local ESMValTool recipe collection is configured.")
     if not relative or "\x00" in relative:
         raise ValueError("Choose a diagnostic script path.")
-    scripts_root = (root.parent / "diag_scripts").resolve()
-    path = (scripts_root / relative).resolve()
-    if not path.is_relative_to(scripts_root):
+    scripts_root = (root.parent / "diag_scripts").resolve() if root else None
+    path = ((scripts_root / relative) if scripts_root else Path(relative)).resolve()
+    local_copy = copies_root is not None and path.is_relative_to(copies_root.resolve())
+    installed = scripts_root is not None and path.is_relative_to(scripts_root)
+    # Only server-verified saved recipes can authorize an exact external path.
+    # Never authorize its parent directory or paths supplied in editable YAML.
+    external = not local_copy and not installed
+    if external and not (Path(relative).is_absolute() and relative in referenced_paths):
         raise ValueError("Script path must stay inside the diagnostic scripts directory.")
     language = SCRIPT_EXTENSIONS.get(path.suffix.lower())
     if language is None:
         raise ValueError("Only Python, NCL and R diagnostic scripts can be viewed.")
     if not path.is_file():
-        raise FileNotFoundError("Script is not available in the local ESMValTool installation.")
+        raise FileNotFoundError("The script referenced by this run is unavailable. Check its path and ARE Storage mounts."
+                                if external else "Script is not available in the local ESMValTool installation.")
     with path.open("rb") as file:
         content = file.read(MAX_SOURCE_BYTES + 1)
+    result = source_content(content, str(path))
+    if external:
+        origin = Path(relative).name
+    else:
+        origin = path.relative_to(scripts_root).as_posix() if not local_copy else relative
+    if local_copy:
+        metadata = path.with_suffix(path.suffix + '.origin.json')
+        if metadata.is_file():
+            origin = json.loads(metadata.read_text())['origin_path']
+    return {**result, "path": relative, "origin_path": origin, "local_copy": local_copy, "external_reference": external}
+
+
+def source_content(content: bytes, path: str) -> dict:
+    """Describe bounded source bytes without importing or executing them."""
+    language = SCRIPT_EXTENSIONS.get(Path(path).suffix.lower())
+    if language is None:
+        raise ValueError("Only Python, NCL and R diagnostic scripts can be viewed.")
     if len(content) > MAX_SOURCE_BYTES:
         raise ValueError("Script is too large to display (500 KB limit).")
     try:
@@ -39,8 +79,16 @@ def read_source(root: Path | None, relative: str) -> dict:
     except UnicodeError as exc:
         raise ValueError("Script is not UTF-8 text.") from exc
     source = source.replace("\r\n", "\n").replace("\r", "\n")
-    return {"path": relative, "language": language, "source": source,
-            "line_count": len(source.splitlines())}
+    highlighted_lines = highlight_source(source, language)
+    documentation = ''
+    if language == 'Python':
+        try:
+            documentation = ast.get_docstring(ast.parse(source)) or ''
+        except SyntaxError:
+            pass
+    return {"path": path,
+            "language": language, "source": source, "documentation": documentation,
+            "line_count": len(highlighted_lines), "highlighted_lines": highlighted_lines}
 
 
 @lru_cache(maxsize=2)

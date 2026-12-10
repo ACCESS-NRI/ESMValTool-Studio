@@ -144,7 +144,7 @@ class ResourceSnapshotTests(unittest.TestCase):
 
     def test_submission_records_library_path_and_requested_resources(self):
         settings = remote.RemoteSettings(project="ab12", work_dir="/scratch/ab12/rb5533/runs")
-        with patch.object(remote, "execute", side_effect=["", "", "", "123.gadi-pbs"]):
+        with patch.object(remote, "execute", side_effect=["PBS=yes\nSTAGING=yes\nGROUPS=ab12 xp65", "", "", "", "123.gadi-pbs"]):
             record = remote.submit(settings, "documentation: {title: Test}\ndiagnostics: {}", self.root, recipe_path="ocean/recipe_test.yml")
         self.assertEqual(record["recipe_path"], "ocean/recipe_test.yml")
         self.assertEqual(record["requested_resources"]["mem"], "4GB")
@@ -223,7 +223,7 @@ other/module
         settings = remote.RemoteSettings(project="ab12", work_dir="/scratch/ab12/rb5533/runs",
                                          analysis3_module="conda/analysis3-26.10")
         with tempfile.TemporaryDirectory() as tmp, \
-                patch.object(remote, "execute", side_effect=["", "", "", "123.gadi-pbs"]):
+                patch.object(remote, "execute", side_effect=["PBS=yes\nSTAGING=yes\nGROUPS=ab12 xp65", "", "", "", "123.gadi-pbs"]):
             record = remote.submit(settings, "documentation: {title: Test}\ndiagnostics: {}", Path(tmp))
             self.assertEqual(remote.read_job(Path(tmp), record["id"])["analysis3_module"], "conda/analysis3-26.10")
 

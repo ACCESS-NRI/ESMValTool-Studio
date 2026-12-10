@@ -21,6 +21,7 @@ function setup() {
   h.context = vm.createContext({state, $: element, realmLabel: value => value,
     observationProjects: new Set(), libraryFilters: {}, escapeHtml: value => String(value),
     renderActiveLibraryFilters() {}, renderRecipeGallery: items => {h.visible = items;}});
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/variables.js'), 'utf8'), h.context);
   vm.runInContext(app.slice(app.indexOf('function uniqueLibraryRecipes('), app.indexOf('function renderLibraryFacetOptions(')), h.context);
   vm.runInContext(app.slice(app.indexOf('function renderLibrary()'), app.indexOf('function clearGalleryFigures(')), h.context);
   return h;
@@ -43,6 +44,38 @@ test('searching a copied folder opens that specific recipe path', () => {
   h.context.renderLibrary();
   assert.deepEqual(Array.from(h.visible, item => item.path), ['copies/examples/recipe_demo.yml']);
   assert.match(h.element('recipeList').innerHTML, /data-path="copies\/examples\/recipe_demo.yml"/);
+});
+
+test('explorer lists YAML titles and finds title words in any order', () => {
+  const h = setup();
+  h.state.library[0].title = h.state.library[1].title = 'Southern Ocean Metrics';
+  h.state.library[2].title = 'Arctic Ocean Metrics';
+  h.context.renderLibrary();
+  const list = h.element('recipeList').innerHTML;
+  const titles = Array.from(list.matchAll(/class="recipe-entry-name">([^<]+)<\/span>/g), match => match[1]);
+  assert.deepEqual(titles, ['Arctic Ocean Metrics', 'Southern Ocean Metrics']);
+  assert.match(list, />examples\/recipe_demo.yml<\/span>/);
+  h.element('recipeSearch').value = '  METRICS   southern ';
+  h.context.renderLibrary();
+  assert.deepEqual(Array.from(h.visible, item => item.path), ['examples/recipe_demo.yml']);
+  h.element('recipeSearch').value = 'southern arctic';
+  h.context.renderLibrary();
+  assert.equal(h.visible.length, 0);
+});
+
+test('recipe search finds readable variable names and preserves exact code and path identities', () => {
+  const h = setup();
+  h.state.library[0].variables = h.state.library[1].variables = ['tos'];
+  h.state.library[2].variables = ['custom_flux'];
+  for (const query of ['sea surface temperature', 'tos', 'sea_surface_temperature']) {
+    h.element('recipeSearch').value = query;
+    h.context.renderLibrary();
+    assert.deepEqual(Array.from(h.visible, item => item.path), ['examples/recipe_demo.yml']);
+  }
+  h.element('recipeSearch').value = 'custom_flux';
+  h.context.renderLibrary();
+  assert.deepEqual(Array.from(h.visible, item => item.path), ['recipe_variant.yml']);
+  assert.deepEqual(h.state.library[1].variables, ['tos']);
 });
 
 test('realm and project counts match the unique gallery recipes', () => {

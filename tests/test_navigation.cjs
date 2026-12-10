@@ -38,7 +38,7 @@ function setup({yaml = 'recipe: draft', runAccess = true} = {}) {
     window: {history, addEventListener: (name, callback) => {listeners[name] = callback;}},
     document: {body: element('body'), querySelector: element, querySelectorAll: () => []},
     syncRunContext() {}, refreshJobs() {calls.push('jobs');}, loadMonitor() {calls.push('monitor');},
-    loadEvaluations() {}, clearGalleryFigures() {}, renderLibrary() {}, scheduleConnections() {},
+    loadEvaluations() {}, loadSharedSpaces() {calls.push('shared');}, clearGalleryFigures() {}, renderLibrary() {}, scheduleConnections() {},
     renderRecipeChanges() {calls.push('changes');}, renderBuilder() {calls.push('builder');},
     loadEvaluationHistory() {calls.push('evaluation history');}, renderEvaluationRun() {},
     renderEvaluationGallery() {}, renderEvaluationChoices() {},
@@ -61,6 +61,22 @@ test('initial gallery replaces the current entry and preserves unrelated history
   assert.equal(h.writes[0].url, undefined, 'leave the URL and proxy prefix untouched');
   h.history.go(-1);
   assert.equal(h.index, 0, 'Back can still leave Studio at the beginning of its history');
+});
+
+test('ARE readers can revisit shared spaces without private run access', async () => {
+  const h = setup({runAccess: false});
+  h.state.areSession = true;
+  h.context.setView('shared'); await h.flush();
+  assert.equal(h.state.view, 'shared');
+  assert.ok(h.calls.includes('shared'));
+  assert.ok(!h.calls.includes('jobs'));
+  h.history.go(-1); await h.flush();
+  assert.equal(h.state.view, 'gallery');
+  h.history.go(1); await h.flush();
+  assert.equal(h.state.view, 'shared');
+  h.state.areSession = false;
+  h.context.restoreNavigation({view: 'shared'});
+  assert.equal(h.state.view, 'gallery');
 });
 
 test('Back and Forward revisit main views and editor tabs without changing recipe edits', async () => {

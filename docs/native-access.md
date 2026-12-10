@@ -91,24 +91,17 @@ use their existing local data-source configuration.
 
 ## Checks and limits
 
-Preflight instantiates the selected MOPPy adapter, validates its manifest,
-checks that declared native input and grid paths are readable, matches every
-explicit native recipe input to a unique entry, and checks that the requested
-period lies within the declared coverage. Storage suggestions include resolved
-native file/grid paths as well as manifests and the selected MOPPy source.
-The same native checks run again before upload and `qsub`, including for
-batch/evaluation submissions. Missing storage requires another review.
+PBS review reads the selected configuration and visible manifest metadata. It
+checks native identities and explicit periods when the manifest is available,
+and includes storage for the matched inputs and grids. An unreadable manifest
+produces a warning. In that case, include the required input and grid projects
+in **PBS storage** yourself. Include any storage reached through symlinks as well.
 
-These are metadata and file-access checks. They do not load NetCDF fields,
-run CMORisation, certify scientific suitability, or resolve all derived and
-supplementary inputs. MOPPy and ESMValCore perform those operations in the PBS
-job. Manifest inspection is bounded to 20 sources, 500 entries, 8 MB per
-manifest and 20,000 file-path checks. Large archives should use manifests for
-the variables and periods actually needed by the evaluation.
-
-This feature works through SSH locally and through direct execution on ARE.
-On ARE, the input, grid, configuration and software filesystems must also be
-mounted in the interactive session for inspection.
+Studio checks project group membership before staging the job. Only the working
+directory needs to be writable in the submission session. The batch runtime
+loads the adapter, opens the data and grid files, and performs CMORisation.
+**Inspect inputs** remains available for an interactive adapter and file-access
+check in a session with the relevant mounts.
 
 ## Gadi execution verified
 

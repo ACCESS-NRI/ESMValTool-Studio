@@ -13,7 +13,8 @@ function requestHeaders() {
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const variableName = (item) => item.short_name || item.name;
 const variableGroup = (item) => item.name !== variableName(item) ? `Group ${item.name}` : '';
-const variableListName = (item) => variableGroup(item) ? `${variableName(item)} (${item.name})` : variableName(item);
+const variableListName = (item) => StudioVariables.text(item) + (variableGroup(item) ? ` · ${item.name}` : '');
+StudioVariables.installTooltips();
 const realmNames = { atmos: 'Atmosphere', atmosChem: 'Atmospheric chemistry', land: 'Land', ocean: 'Ocean', ocnBgchem: 'Ocean biogeochemistry', seaIce: 'Sea ice' };
 const realmLabel = (realm) => realmNames[realm] || realm;
 const observationProjects = new Set(['obs', 'obs6', 'obs4mips', 'ana4mips']);
@@ -46,11 +47,11 @@ function flushDraft() {
   } catch (_) { toast('Draft recovery is unavailable in this browser session.', true); }
 }
 function canReplaceRecipe() {
-  return (!state.dirty && !globalThis.StudioUX?.hasPending()) || window.confirm('This recipe has unsaved edits. Replace it and discard those edits?');
+  return (!state.dirty && !globalThis.StudioUX?.hasPending() && !globalThis.StudioDiagnosticEditor?.hasPending() && !globalThis.StudioDiagnosticWizard?.hasPending()) || window.confirm('This recipe has unsaved edits. Replace it and discard those edits?');
 }
 window.addEventListener('beforeunload', (event) => {
   flushDraft();
-  if (state.dirty || globalThis.StudioUX?.hasPending() || state.evaluationDirty || state.batchBusy) { event.preventDefault(); event.returnValue = ''; }
+  if (state.dirty || globalThis.StudioUX?.hasPending() || globalThis.StudioDiagnosticEditor?.hasPending() || globalThis.StudioDiagnosticWizard?.hasPending() || state.evaluationDirty || state.batchBusy) { event.preventDefault(); event.returnValue = ''; }
 });
 
 function showAuth(message = '') {
@@ -151,6 +152,14 @@ function attachScriptPicker(container, pathInput) {
   input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(search, 250); });
   input.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); clearTimeout(timer); search(); } });
 }
+function evaluationScriptContext() {
+  const snapshot = state.evaluationRecipe?.snapshot;
+  return snapshot?.id && Number.isInteger(snapshot.index)
+    ? {evaluation_run_id: snapshot.id, evaluation_item_index: snapshot.index} : {};
+}
+function scriptSourceUrl(path) {
+  return '/scripts/source?' + new URLSearchParams({path, ...evaluationScriptContext()});
+}
 function toast(message, error = false) {
   const node = $('toast'); node.textContent = message; node.classList.toggle('error', error); node.classList.add('show');
   clearTimeout(node.timer); node.timer = setTimeout(() => node.classList.remove('show'), 4200);
@@ -159,12 +168,17 @@ const runTabs = ['runs', 'results', 'logs'];
 const activeJobStates = ['queued', 'running', 'held', 'waiting', 'exiting', 'suspended', 'moving'];
 const navigation = {ready: false, restoring: false, queued: false, replace: false};
 const navigationKey = 'esmvalStudioNavigation';
-const editorTabs = ['pipeline', 'builder', 'yaml', 'changes', 'config', ...runTabs];
+const editorTabs = ['about', 'diagnostics', 'pipeline', 'builder', 'yaml', 'changes', 'config', ...runTabs];
 const evaluationPanes = ['definition', 'gallery', 'runs'];
 function currentNavigation() {
   const route = {view: state.view || 'gallery'};
   if (isRecipeView()) route.tab = state.editorTab || 'pipeline';
   if (route.view === 'evaluations') route.pane = evaluationState.pane;
+  if (route.view === 'shared' && typeof sharedState !== 'undefined') {
+    route.pane = sharedState.pane;
+    route.space = sharedState.space;
+    route.result = state.sharedResult || null;
+  }
   return route;
 }
 function writeNavigation(replace = false) {
@@ -188,7 +202,8 @@ function recordNavigation(replace = false) {
   });
 }
 function restoreNavigation(route) {
-  let view = ['gallery', 'editor', 'recipe-results', 'evaluations', 'monitor', ...runTabs].includes(route.view) ? route.view : 'gallery';
+  let view = ['gallery', 'editor', 'recipe-results', 'evaluations', 'shared', 'monitor', ...runTabs].includes(route.view) ? route.view : 'gallery';
+  if (view === 'shared' && !state.areSession) view = 'gallery';
   let tab = editorTabs.includes(route.tab) ? route.tab : 'pipeline';
   if ((runTabs.includes(view) && !state.runAccess) || (view === 'monitor' && (!state.runAccess || !state.monitorUser))) view = state.yaml ? 'editor' : 'gallery';
   if (view === 'editor' && !state.yaml) view = 'gallery';
@@ -199,6 +214,13 @@ function restoreNavigation(route) {
   try {
     if (['editor', 'recipe-results'].includes(view)) setTab(tab, view);
     else {
+      if (view === 'shared' && typeof sharedState !== 'undefined') {
+        selectSharedSpace(/^[a-f0-9]{16}$/.test(route.space || '') ? route.space : null);
+        state.sharedResult = /^shared:[a-f0-9]{16}:[a-f0-9]{16}(?::\d+)?$/.test(route.result || '')
+          && route.result.split(':')[1] === sharedState.space ? route.result : null;
+        sharedState.pane = evaluationPanes.includes(route.pane) ? route.pane : 'runs';
+        $('sharedSpaceSettings').open = !sharedState.space;
+      }
       setView(view);
       if (view === 'evaluations' && evaluationPanes.includes(route.pane)) evaluationPane(route.pane, false);
     }
@@ -221,7 +243,17 @@ function showRunTab(name) { if (isRecipeView()) setTab(name); else setView(name)
 function setView(name) {
   if ([...runTabs, 'monitor', 'recipe-results'].includes(name) && !state.runAccess) return;
   if (name === 'monitor' && !state.monitorUser) return;
+  if (name === 'shared' && !state.areSession) return;
+  if (typeof switchSharedView === 'function') switchSharedView(name);
   state.view = name;
+  if (['evaluations', 'shared'].includes(name)) {
+    state.evaluationView = name;
+    $('evaluationPersonalPanel').hidden = name === 'shared';
+    $('evaluationPersonalActions').hidden = name === 'shared';
+    $('evaluationSharedPanel').hidden = name !== 'shared';
+    $('refreshShared').hidden = name !== 'shared';
+    if (typeof renderEvaluationSpaces === 'function') renderEvaluationSpaces();
+  }
   const editing = isRecipeView();
   const evaluation = activeEvaluationRecipe();
   const browsing = name === 'gallery';
@@ -230,7 +262,8 @@ function setView(name) {
   $('recipeGallery').hidden = !browsing;
   $('recipeEditor').hidden = !editing;
   const recipeRuns = editing && runTabs.includes(state.editorTab);
-  const wideRecipe = recipeRuns || (editing && state.editorTab === 'changes');
+  const wideRecipe = recipeRuns || (editing && (['about', 'changes'].includes(state.editorTab)
+    || state.editorTab === 'diagnostics' && !state.selected));
   $('recipeInspector').hidden = !editing || wideRecipe;
   $('recipeList').hidden = !editing;
   $('librarySidebar').hidden = !!evaluation;
@@ -238,11 +271,12 @@ function setView(name) {
   $('recipeGalleryBack').hidden = !!evaluation;
   $('evaluationRecipeBack').hidden = !evaluation;
   $('validationStatus').hidden = name === 'recipe-results';
-  $('saveFile').hidden = $('runButton').hidden = name === 'recipe-results';
+  $('recipeActions').hidden = name !== 'editor';
   $('resumeRecipe').hidden = !state.yaml;
   document.querySelector('.shell').classList.toggle('global-view-active', !editing);
   document.querySelector('.shell').classList.toggle('gallery-view-active', browsing);
   document.querySelector('.shell').classList.toggle('recipe-runs-active', wideRecipe);
+  document.querySelector('.shell').classList.toggle('diagnostic-focus', editing && state.editorTab === 'diagnostics');
   document.querySelector('.shell').classList.toggle('results-only', name === 'recipe-results');
   document.body.classList.toggle('gallery-active', browsing);
   if (state.openingRequest) {
@@ -252,7 +286,7 @@ function setView(name) {
     $('recipeWorkspace').removeAttribute('aria-busy');
   }
   document.querySelectorAll('[data-view]').forEach((button) => {
-    const active = button.dataset.view === name || (editing && button.dataset.view === (evaluation ? 'evaluations' : 'gallery'));
+    const active = button.dataset.view === name || (name === 'shared' && button.dataset.view === 'evaluations') || (editing && button.dataset.view === (evaluation ? 'evaluations' : 'gallery'));
     button.classList.toggle('active', active);
     if (active) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
@@ -262,8 +296,8 @@ function setView(name) {
     for (const view of runTabs) if ($(view + 'Tab').parentElement !== parent) parent.append($(view + 'Tab'));
     syncRunContext();
   }
-  for (const view of ['pipeline', 'builder', 'yaml', 'changes', 'config', ...runTabs, 'monitor', 'evaluations']) {
-    $(view + 'Tab').classList.toggle('active', editing ? view === (state.editorTab || 'pipeline') : view === name);
+  for (const view of [...editorTabs, 'monitor', 'evaluations']) {
+    $(view + 'Tab').classList.toggle('active', editing ? view === (state.editorTab || 'pipeline') : view === (name === 'shared' ? 'evaluations' : name));
   }
   document.querySelectorAll('[data-tab]').forEach((tab) => {
     tab.classList.toggle('active', tab.dataset.tab === (state.editorTab || 'pipeline'));
@@ -273,7 +307,11 @@ function setView(name) {
   if (typeof renderEvaluationRecipeContext === 'function') renderEvaluationRecipeContext();
   if (runTabs.includes(activeRunTab())) refreshJobs();
   if (name === 'monitor') loadMonitor();
-  if (name === 'evaluations') loadEvaluations();
+  if (name === 'evaluations') {
+    loadEvaluations();
+    if (state.areSession) loadSharedSpaces();
+  }
+  if (name === 'shared') loadSharedSpaces();
   if (name !== 'evaluations' && typeof evaluationState !== 'undefined') clearGalleryFigures(evaluationState);
   if (editing && state.editorTab === 'changes') renderRecipeChanges();
   if (browsing && state.library) renderLibrary();
@@ -380,9 +418,13 @@ function updateYamlFeedback(summary) {
   const messages = summary?.messages || [];
   setYamlFeedback(messages.length ? messages.join('\n') : '', messages.length ? 'issue' : '');
 }
-function setRecipe(yaml, name, dirty = false, libraryInfo = null, isNewRecipe = false, libraryPath = null, componentDrafts = {}, initialTab = 'pipeline') {
+function setRecipe(yaml, name, dirty = false, libraryInfo = null, isNewRecipe = false, libraryPath = null, componentDrafts = {}, initialTab = 'diagnostics') {
+  state.demoResourcePath = null;
   state.libraryRequest = (state.libraryRequest || 0) + 1;
   state.recipeVersion = (state.recipeVersion || 0) + 1;
+  globalThis.StudioDiagnostics?.reset();
+  globalThis.StudioDiagnosticEditor?.reset();
+  globalThis.StudioDiagnosticWizard?.reset();
   state.fileHandle = null;
   state.libraryPath = libraryPath;
   state.evaluationRecipe = null;
@@ -440,6 +482,30 @@ async function saveRecipe(saveAs = false) {
     $('saveFile').disabled = false; $('saveRecipeAs').disabled = false;
   }
 }
+async function exportRecipeNotebook() {
+  if (!state.yaml.trim()) return toast('Open or create a recipe first.', true);
+  if (state.exportingNotebook || globalThis.StudioUX?.ensureApplied() === false) return;
+  const source = state.yaml;
+  const name = state.name;
+  state.exportingNotebook = true;
+  const button = $('exportNotebook');
+  button.disabled = true; button.textContent = 'Exporting…';
+  try {
+    const result = await post('/recipe/notebook', {yaml: source, name});
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(result.notebook, null, 2) + '\n'], {type: 'application/x-ipynb+json'}));
+    link.download = result.filename;
+    document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    const notes = result.warnings.length;
+    toast(notes ? `Notebook downloaded with ${notes} export note${notes === 1 ? '' : 's'}. See About this recipe in the notebook.` : 'Notebook downloaded. Open the .ipynb file in JupyterLab or Jupyter Notebook.', notes > 0);
+  } catch (error) {
+    toast(`Could not export notebook: ${error.message}`, true);
+  } finally {
+    state.exportingNotebook = false;
+    button.disabled = false; button.textContent = 'Export notebook';
+  }
+}
 async function openRecipeFile() {
   if (typeof window.showOpenFilePicker !== 'function') { $('fileInput').click(); return; }
   if (!canReplaceRecipe()) return;
@@ -460,6 +526,7 @@ async function parseCurrent() {
   if (state.selected) $('inspectorContent').innerHTML = '<p class="empty" role="status">Updating component settings…</p>';
   if (!state.yaml.trim()) {
     state.summary = null; state.selected = null;
+    globalThis.StudioDiagnostics?.render();
     $('validationStatus').textContent = 'Empty YAML'; $('validationStatus').classList.add('invalid');
     $('overview').innerHTML = ''; $('messages').innerHTML = '';
     $('pipeline').innerHTML = '<div class="empty-state">Add recipe YAML to see its structure.</div>';
@@ -480,6 +547,7 @@ async function parseCurrent() {
   } catch (err) {
     if (state.yaml !== source) return;
     state.summary = null; $('validationStatus').textContent = 'YAML error'; $('validationStatus').classList.add('invalid');
+    globalThis.StudioDiagnostics?.render();
     setYamlFeedback(err.message, 'error');
     $('messages').innerHTML = `<div class="message error-message">${escapeHtml(err.message)}</div>`;
     $('pipeline').innerHTML = '<div class="empty-state">Fix the YAML error to see the pipeline.</div>';
@@ -495,6 +563,7 @@ function renderSummary() {
   renderRecipeHeading();
   renderRecipeStory();
   renderRecipeGuide();
+  globalThis.StudioDiagnostics?.render();
   $('overview').innerHTML = [
     ['Datasets', summary.counts.datasets, '◫'],
     ['Named profiles', summary.counts.profiles, '▤'],
@@ -503,7 +572,7 @@ function renderSummary() {
   ].map(([label, count, icon]) => `<div class="stat"><span class="stat-icon">${icon}</span><div><strong>${count}</strong><span>${label}</span></div></div>`).join('');
   const datasets = summary.graph.datasets.map((item) => `<button class="pipeline-item dataset" data-kind="dataset" data-id="${escapeHtml(item.id)}"><div class="item-icon">◫</div><div><strong>${escapeHtml(item.label)}</strong><small>${escapeHtml(item.detail || item.scope)}${item.definition_count > 1 ? ` · ${item.definition_count} inputs` : ''}</small></div><span class="item-arrow">›</span></button>`).join('') || '<p class="empty">No explicit datasets</p>';
   const profiles = pipelineProfiles().map((item) => `<button class="pipeline-item profile" data-kind="profile" data-id="${escapeHtml(item.id)}"><div class="item-icon">▤</div><div><strong>${escapeHtml(item.label)}</strong><small>${item.default ? 'ESMValCore defaults' : `${item.steps.length} steps${item.custom_order ? ' · custom order' : ''}`}</small></div><span class="item-arrow">›</span></button>`).join('') || '<p class="empty">No preprocessing profiles</p>';
-  const variables = summary.graph.variables.map((item) => `<button class="pipeline-item variable" data-kind="variable" data-id="${escapeHtml(item.id)}" title="${escapeHtml(`${variableName(item)}${variableGroup(item) ? ` · ${variableGroup(item)}` : ''} · ${item.diagnostic} · ${item.profile}`)}"><div class="item-icon">◌</div><div><strong>${escapeHtml(variableName(item))}</strong><small>${escapeHtml(variableGroup(item) ? `${variableGroup(item)} · ${item.diagnostic}` : `${item.diagnostic} · ${item.profile}`)}</small></div><span class="item-arrow">›</span></button>`).join('') || '<p class="empty">No variables</p>';
+  const variables = summary.graph.variables.map((item) => `<button class="pipeline-item variable" data-kind="variable" data-id="${escapeHtml(item.id)}" data-variable-description="${escapeHtml(`${StudioVariables.description(item)}${variableGroup(item) ? ` · ${variableGroup(item)}` : ''} · ${item.diagnostic} · ${item.profile}`)}"><div class="item-icon">◌</div><div><strong>${StudioVariables.html(item, true)}</strong><small>${escapeHtml(variableGroup(item) ? `${variableGroup(item)} · ${item.diagnostic}` : `${item.diagnostic} · ${item.profile}`)}</small></div><span class="item-arrow">›</span></button>`).join('') || '<p class="empty">No variables</p>';
   const diagnostics = summary.graph.diagnostics.map((item) => `<button class="pipeline-item diagnostic" data-kind="diagnostic" data-id="${escapeHtml(item.id)}"><div class="item-icon">◇</div><div><strong>${escapeHtml(item.label)}</strong><small>${item.variables.length} variables · ${item.scripts.length} scripts</small></div><span class="item-arrow">›</span></button>`).join('') || '<p class="empty">No diagnostics</p>';
   const heading = (number, label, kind) => `<div class="column-title"><div><span>${number}</span> ${label}</div><button class="column-add" data-create-kind="${kind}" type="button" title="Add ${kind === 'profile' ? 'preprocessor' : kind}" aria-label="Add ${kind === 'profile' ? 'preprocessor' : kind}">+</button></div>`;
   $('pipeline').innerHTML = `<svg id="pipelineConnections" class="pipeline-connections" aria-hidden="true"></svg><div class="pipeline-column">${heading('01', 'DATASETS', 'dataset')}${datasets}</div><div class="pipeline-column">${heading('02', 'PREPROCESSORS', 'profile')}${profiles}</div><div class="pipeline-column">${heading('03', 'VARIABLES', 'variable')}${variables}</div><div class="pipeline-column">${heading('04', 'DIAGNOSTICS', 'diagnostic')}${diagnostics}</div>`;
@@ -697,6 +766,7 @@ function nodePath(kind, item, editor) {
   if (kind === 'dataset') return item.occurrences[Number(editor?.querySelector('#nodeOccurrence')?.value || 0)].path;
   if (kind === 'variable') return ['diagnostics', item.diagnostic, 'variables', item.name];
   if (kind === 'diagnostic') return ['diagnostics', item.id];
+  if (kind === 'script') return ['diagnostics', item.diagnostic, 'scripts', item.name];
   return ['preprocessors', item.id];
 }
 function nodeSelection(kind, summary, path) {
@@ -704,7 +774,7 @@ function nodeSelection(kind, summary, path) {
     const item = summary.graph.datasets.find((dataset) => dataset.occurrences.some((occurrence) => JSON.stringify(occurrence.path) === JSON.stringify(path)));
     return item ? {kind, id: item.id} : null;
   }
-  return {kind, id: kind === 'variable' ? `${path[1]}/${path[3]}` : path[path.length - 1]};
+  return {kind, id: ['variable', 'script'].includes(kind) ? `${path[1]}/${path[3]}` : path[path.length - 1]};
 }
 async function loadNodeEditor(kind, item, editor) {
   delete editor.dataset.draftKey;
@@ -714,6 +784,8 @@ async function loadNodeEditor(kind, item, editor) {
   const saveFields = editor.querySelector('#saveNodeFields');
   const saveYaml = editor.querySelector('#saveNodeYaml');
   const status = editor.querySelector('#nodeEditStatus');
+  const nameInput = editor.querySelector('#nodeName');
+  if (nameInput) nameInput.disabled = true;
   textarea.value = ''; textarea.disabled = true; saveFields.disabled = true; saveYaml.disabled = true;
   editor.querySelector('#nodeFields').innerHTML = '<p class="hint">Loading settings…</p>';
   status.textContent = 'Loading definition…';
@@ -722,11 +794,11 @@ async function loadNodeEditor(kind, item, editor) {
     if (state.yaml !== source || !editor.isConnected || state.selected?.kind !== kind || state.selected?.id !== item.id
         || JSON.stringify(nodePath(kind, item, editor)) !== JSON.stringify(path)) return;
     textarea.value = result.definition; textarea.disabled = false; saveFields.disabled = false; saveYaml.disabled = false;
-    if (editor.querySelector('#nodeName')) editor.querySelector('#nodeName').value = result.name;
+    if (nameInput) { nameInput.value = result.name; nameInput.disabled = false; }
     const settings = result.settings && typeof result.settings === 'object' && !Array.isArray(result.settings) ? result.settings : {};
     const scalarFields = Object.entries(settings).filter(([, value]) => value === null || typeof value !== 'object');
     if (kind === 'variable' && !('preprocessor' in settings)) scalarFields.push(['preprocessor', 'default']);
-    const nestedFields = Object.entries(settings).filter(([, value]) => value !== null && typeof value === 'object').map(([key]) => key);
+    const nestedFields = Object.entries(settings).filter(([key, value]) => value !== null && typeof value === 'object' && !(kind === 'script' && key === 'ancestors')).map(([key]) => key);
     editor.querySelector('#nodeFields').innerHTML = scalarFields.map(([key, value]) => {
       const raw = value === null ? 'null' : String(value);
       const control = kind === 'variable' && key === 'preprocessor'
@@ -736,6 +808,12 @@ async function loadNodeEditor(kind, item, editor) {
         : `<input data-field="${escapeHtml(key)}" value="${escapeHtml(raw)}">`;
       return `<div class="node-field-row"><label class="field">${escapeHtml(key)}${control}</label><button class="node-remove" data-remove-field="${escapeHtml(key)}" type="button" title="Remove ${escapeHtml(key)}" aria-label="Remove ${escapeHtml(key)}">×</button></div>`;
     }).join('') || '<p class="hint">No simple settings. Use the builder or advanced YAML for nested settings.</p>';
+    if (kind === 'script') globalThis.StudioDiagnostics?.mountAncestors(editor, item, settings);
+    if (kind === 'dataset') {
+      const bindings = (state.summary.model?.inputs || []).filter(input => JSON.stringify(state.summary.model.sources[input.source]?.path) === JSON.stringify(path));
+      if (bindings.length) editor.querySelector('#nodeFields').insertAdjacentHTML('afterbegin', `<p class="hint">${escapeHtml(bindings[0].scope)} dataset definition · used by ${bindings.length} input route${bindings.length === 1 ? '' : 's'}. Edits apply everywhere this definition is used.</p>`);
+    }
+    if (result.shared_paths?.length > 1) editor.querySelector('#nodeFields').insertAdjacentHTML('afterbegin', `<p class="hint">This YAML definition is shared in ${result.shared_paths.length} places. Applying an edit here creates a separate definition for this location.</p>`);
     if (nestedFields.length) editor.querySelector('#nodeFields').insertAdjacentHTML('beforeend', `<p class="hint">${escapeHtml(nestedFields.join(', '))}: edit in Advanced YAML.</p>`);
     editor.querySelectorAll('[data-field]').forEach((input) => { input.dataset.originalValue = input.value; });
     editor.querySelectorAll('[data-remove-field]').forEach((button) => button.addEventListener('click', () => {
@@ -749,17 +827,18 @@ async function loadNodeEditor(kind, item, editor) {
   } catch (err) { if (editor.isConnected) status.textContent = err.message; }
 }
 function mountNodeEditor(kind, item) {
+  globalThis.StudioDiagnostics?.mountClose();
   if (kind === 'profile' && item.default) {
     $('inspectorContent').querySelector('.inspector-title').insertAdjacentHTML('afterend', '<div class="inspector-section"><div class="eyebrow">EDIT PROFILE</div><p class="hint">Default preprocessing is built into ESMValCore. Create a named profile to configure steps.</p><button id="createProfileFromDefault" class="button primary small-button">Open preprocessor builder →</button></div>');
     $('createProfileFromDefault').addEventListener('click', () => setTab('builder'));
     return;
   }
-  const label = {dataset: 'Dataset', variable: 'Variable', profile: 'Preprocessor', diagnostic: 'Diagnostic'}[kind];
+  const label = {dataset: 'Dataset', variable: 'Variable', profile: 'Preprocessor', diagnostic: 'Diagnostic', script: 'Script'}[kind];
   const occurrences = kind === 'dataset' ? item.occurrences || [] : [];
   const choices = occurrences.length > 1 ? `<label class="field">Definition<select id="nodeOccurrence">${occurrences.map((occurrence, index) => `<option value="${index}">${escapeHtml(`${index + 1}. ${occurrence.scope}${occurrence.summary ? ` · ${occurrence.summary}` : ''}`)}</option>`).join('')}</select></label>` : (occurrences.length ? `<p class="hint">Defined in ${escapeHtml(occurrences[0].scope)}</p>` : '');
-  const name = kind === 'dataset' ? '' : `<label class="field">${kind === 'variable' ? 'Variable group' : kind === 'profile' ? 'Profile name' : 'Diagnostic name'}<input id="nodeName" value="${escapeHtml(item.name || item.id)}"></label>`;
+  const name = kind === 'dataset' ? '' : `<label class="field">${kind === 'variable' ? 'Variable group' : kind === 'profile' ? 'Profile name' : kind === 'script' ? 'Script name' : 'Diagnostic name'}<input id="nodeName" value="${escapeHtml(item.name || item.id)}"></label>`;
   const profileBuilder = kind === 'profile' ? '<button id="editorBuilder" class="button subtle small-button">Edit steps in builder →</button>' : '';
-  const variableHint = kind === 'variable' ? '<p class="hint">If scripts use this group name, update those references after renaming it.</p>' : '';
+  const variableHint = kind === 'variable' ? '<p class="hint">Task dependencies follow renames. Check any group names embedded in custom script parameters.</p>' : '';
   const anchor = kind === 'diagnostic' ? $('diagnosticVariables') : $('inspectorContent').querySelector('.inspector-title');
   anchor.insertAdjacentHTML('afterend', `<div id="nodeEditor" class="inspector-section node-editor"><div class="eyebrow">EDIT ${label.toUpperCase()}</div>${profileBuilder}${choices}${name}${variableHint}<div id="nodeFields"></div><details class="node-advanced"><summary>Advanced YAML</summary><p class="hint">Edit nested settings or the complete definition here.</p><label class="field">Definition (YAML)<textarea id="nodeDefinition" rows="10" spellcheck="false" aria-label="${label} YAML definition"></textarea></label><button id="saveNodeYaml" class="button subtle small-button">Apply YAML to recipe</button></details><div class="node-editor-actions"><button id="saveNodeFields" class="button primary small-button">Apply to recipe</button><button id="resetNode" class="button ghost small-button">Reset</button></div><details class="node-add"><summary>Add setting</summary><label class="field">Name<input id="newNodeField" placeholder="e.g. start_year"></label><label class="field">Value<input id="newNodeValue" placeholder="e.g. 2000"></label></details><p id="nodeEditStatus" class="hint" role="status"></p></div>`);
   const editor = $('nodeEditor');
@@ -806,7 +885,7 @@ function mountCreateForm(kind) {
   const selectedVariable = previous?.kind === 'variable' ? variables.find((item) => item.id === previous.id) : null;
   const selectedDiagnostic = selectedVariable?.diagnostic || (previous?.kind === 'diagnostic' ? previous.id : diagnostics[0]?.id || '');
   const diagnosticOptions = diagnostics.map((item) => `<option value="${escapeHtml(item.id)}" ${item.id === selectedDiagnostic ? 'selected' : ''}>${escapeHtml(item.label)}</option>`).join('');
-  const label = {dataset: 'Dataset', profile: 'Preprocessor', variable: 'Variable', diagnostic: 'Diagnostic'}[kind];
+  const label = {dataset: 'Dataset', profile: 'Preprocessor', variable: 'Variable', diagnostic: 'Diagnostic', script: 'Script'}[kind];
   if (!label) return;
   state.selected = null;
   updateConnections();
@@ -901,72 +980,40 @@ function mountScriptCreator(item) {
     } catch (err) { form.querySelector('#scriptCreateStatus').textContent = err.message; button.disabled = false; }
   });
 }
-let scriptViewerRequest = 0;
-let scriptViewerSource = '';
-let scriptViewerPreviousFocus = null;
-function closeScriptViewer() {
-  scriptViewerRequest++;
-  $('scriptModal').hidden = true;
-  scriptViewerPreviousFocus?.focus();
-}
-async function openScriptViewer(script) {
-  const request = ++scriptViewerRequest;
-  scriptViewerPreviousFocus = document.activeElement;
-  scriptViewerSource = '';
-  $('scriptViewerTitle').textContent = script.name;
-  $('scriptViewerPath').textContent = script.path;
-  $('scriptViewerStatus').textContent = 'Loading source…';
-  $('scriptViewerStatus').hidden = false;
-  $('scriptViewerCode').hidden = true;
-  $('scriptViewerCode').replaceChildren();
-  $('scriptViewerMeta').textContent = '';
-  $('copyScriptSource').hidden = true;
-  $('scriptModal').hidden = false;
-  $('closeScriptViewer').focus();
-  try {
-    const result = await api('/scripts/source?path=' + encodeURIComponent(script.path));
-    if (request !== scriptViewerRequest) return;
-    scriptViewerSource = result.source;
-    const lines = result.source.endsWith('\n') ? result.source.slice(0, -1).split('\n') : result.source.split('\n');
-    $('scriptViewerCode').innerHTML = lines.map((line) => `<span class="script-code-line">${escapeHtml(line) || ' '}</span>`).join('');
-    $('scriptViewerCode').hidden = false;
-    $('scriptViewerStatus').hidden = true;
-    $('scriptViewerMeta').textContent = `${result.language} · ${result.line_count} lines · local ESMValTool source`;
-    $('copyScriptSource').hidden = false;
-  } catch (error) {
-    if (request !== scriptViewerRequest) return;
-    $('scriptViewerStatus').textContent = `${error.message} Check that the matching ESMValTool scripts are installed locally.`;
-  }
-}
 function selectItem(kind, id) {
   state.selected = { kind, id };
   $('inspectorContent').scrollTop = 0;
   updateConnections();
-  const items = kind === 'profile' ? pipelineProfiles() : state.summary.graph[kind === 'dataset' ? 'datasets' : kind === 'variable' ? 'variables' : 'diagnostics'];
+  const items = kind === 'script' ? state.summary.model?.scripts || [] : kind === 'profile' ? pipelineProfiles() : state.summary.graph[kind === 'dataset' ? 'datasets' : kind === 'variable' ? 'variables' : 'diagnostics'];
   const item = items.find((x) => x.id === id);
   if (!item) return;
+  if (kind === 'script') {
+    $('inspectorContent').innerHTML = `<div class="inspector-title"><h3>${escapeHtml(item.name)}</h3><p>${escapeHtml(item.path)}</p></div>`;
+    mountNodeEditor(kind, item);
+    return;
+  }
   if (kind === 'dataset') {
     const linked = activeVariables(kind, id);
-    $('inspectorContent').innerHTML = `<div class="inspector-title"><span class="inspector-icon">◫</span><h3>${escapeHtml(item.label)}</h3><p>Dataset group · ${item.definition_count} input definition${item.definition_count === 1 ? '' : 's'}</p></div><div class="inspector-section"><div class="eyebrow">USED BY</div>${linked.map((variable) => `<div class="detail-row"><strong>${escapeHtml(variableListName(variable))}</strong><span>${escapeHtml(variable.diagnostic)}</span></div>`).join('') || '<p class="empty">No direct variable uses this dataset.</p>'}</div><div class="inspector-section"><div class="eyebrow">DEFINED IN</div><p class="hint">${escapeHtml(item.scopes.join(', '))}${item.definition_count > item.scopes.length ? ', and other variable scopes' : ''}</p></div><div class="inspector-section"><div class="eyebrow">EXAMPLE INPUT SETTINGS</div>${Object.entries(item.settings).map(([name, value]) => `<div class="detail-row"><strong>${escapeHtml(name)}</strong><span>${escapeHtml(typeof value === 'object' ? JSON.stringify(value) : value)}</span></div>`).join('')}</div>`;
+    $('inspectorContent').innerHTML = `<div class="inspector-title"><span class="inspector-icon">◫</span><h3>${escapeHtml(item.label)}</h3><p>Dataset group · ${item.definition_count} input definition${item.definition_count === 1 ? '' : 's'}</p></div><div class="inspector-section"><div class="eyebrow">USED BY</div>${linked.map((variable) => `<div class="detail-row"><strong>${StudioVariables.html(variable)}${variableGroup(variable) ? `<small class="variable-group">${escapeHtml(variableGroup(variable))}</small>` : ''}</strong><span>${escapeHtml(variable.diagnostic)}</span></div>`).join('') || '<p class="empty">No direct variable uses this dataset.</p>'}</div><div class="inspector-section"><div class="eyebrow">DEFINED IN</div><p class="hint">${escapeHtml(item.scopes.join(', '))}${item.definition_count > item.scopes.length ? ', and other variable scopes' : ''}</p></div><div class="inspector-section"><div class="eyebrow">EXAMPLE INPUT SETTINGS</div>${Object.entries(item.settings).map(([name, value]) => `<div class="detail-row"><strong>${escapeHtml(name)}</strong><span>${escapeHtml(typeof value === 'object' ? JSON.stringify(value) : value)}</span></div>`).join('')}</div>`;
     $('inspectorContent').querySelector('.inspector-section:last-child').remove();
     mountNodeEditor(kind, item);
     return;
   }
   if (kind === 'variable') {
-    $('inspectorContent').innerHTML = `<div class="inspector-title"><span class="inspector-icon">◌</span><h3>${escapeHtml(variableName(item))}</h3><p>${escapeHtml(variableGroup(item) ? `${variableGroup(item)} · Diagnostic ${item.diagnostic}` : `Variable · Diagnostic ${item.diagnostic}`)}</p></div>`;
+    $('inspectorContent').innerHTML = `<div class="inspector-title"><span class="inspector-icon">◌</span><h3>${StudioVariables.html(item)}</h3>${StudioVariables.details(item)}<p>${escapeHtml(variableGroup(item) ? `${variableGroup(item)} · Diagnostic ${item.diagnostic}` : `Variable · Diagnostic ${item.diagnostic}`)}</p></div>`;
     mountNodeEditor(kind, item);
     return;
   }
   if (kind === 'diagnostic') {
     const scriptRows = item.scripts.map((script, index) => `<div class="detail-stack diagnostic-script"><strong>${escapeHtml(script.name)}</strong><code>${escapeHtml(script.path || 'No script path')}</code>${script.path ? `<button class="button subtle small-button view-script" type="button" data-script-index="${index}">View source ↗</button>` : ''}</div>`).join('') || '<p class="empty">No scripts</p>';
-    const variableRows = item.variables.map((variable) => `<div class="detail-row"><strong>${escapeHtml(variableListName(variable))}</strong><span>${escapeHtml(variable.profile)}</span></div>`).join('') || '<p class="empty">No variables</p>';
+    const variableRows = item.variables.map((variable) => `<div class="detail-row"><strong>${StudioVariables.html(variable)}${variableGroup(variable) ? `<small class="variable-group">${escapeHtml(variableGroup(variable))}</small>` : ''}</strong><span>${escapeHtml(variable.profile)}</span></div>`).join('') || '<p class="empty">No variables</p>';
     $('inspectorContent').innerHTML = `<div class="inspector-title"><span class="inspector-icon">◇</span><h3>${escapeHtml(item.label)}</h3><p>Diagnostic · ${item.variables.length} variables</p></div>
       <div id="diagnosticScripts" class="inspector-section"><div class="eyebrow">SCRIPTS</div>${scriptRows}</div>
       <div id="diagnosticVariables" class="inspector-section"><div class="eyebrow">VARIABLES</div>${variableRows}</div>
       ${item.ancestors.length ? `<div class="inspector-section"><div class="eyebrow">ANCESTORS</div><p>${escapeHtml(item.ancestors.join(', '))}</p></div>` : ''}
       <p class="hint">Select a variable in the pipeline to assign its preprocessor.</p>`;
     $('inspectorContent').querySelectorAll('.view-script').forEach((button) => {
-      button.addEventListener('click', () => openScriptViewer(item.scripts[Number(button.dataset.scriptIndex)]));
+      button.addEventListener('click', () => StudioDiagnosticEditor.open(item.id, `${item.id}/${item.scripts[Number(button.dataset.scriptIndex)].name}`));
     });
     mountNodeEditor(kind, item);
     $('diagnosticScripts').querySelectorAll('.diagnostic-script').forEach((row, index) => {
@@ -980,7 +1027,7 @@ function selectItem(kind, id) {
     mountScriptCreator(item);
     return;
   }
-  $('inspectorContent').innerHTML = `<div class="inspector-title"><span class="inspector-icon">▤</span><h3>${escapeHtml(item.label)}</h3><p>${item.default ? 'Default preprocessing' : `Preprocessor profile · ${item.custom_order ? 'custom' : 'ESMValCore'} order`}</p></div><div class="inspector-section"><div class="eyebrow">VARIABLES USING THIS PROFILE</div>${activeVariables('profile', item.id).map((variable) => `<div class="detail-row"><strong>${escapeHtml(variableListName(variable))}</strong><span>${escapeHtml(variable.diagnostic)}</span></div>`).join('') || '<p class="empty">No variables</p>'}</div>${item.default ? '<p class="hint">Variables without a named profile use ESMValCore defaults.</p>' : `<div class="inspector-section"><div class="eyebrow">STEPS</div><div class="step-list">${item.steps.map((step, index) => `<div class="step"><span class="step-index">${String(index + 1).padStart(2, '0')}</span><span>${escapeHtml(step.name)}</span></div>`).join('') || '<p class="empty">No steps</p>'}</div></div><div class="inspector-section"><button id="openBuilder" class="button primary">Open builder →</button><p class="hint">Search documented ESMValCore bricks and configure their parameters.</p></div>`}`;
+  $('inspectorContent').innerHTML = `<div class="inspector-title"><span class="inspector-icon">▤</span><h3>${escapeHtml(item.label)}</h3><p>${item.default ? 'Default preprocessing' : `Preprocessor profile · ${item.custom_order ? 'custom' : 'ESMValCore'} order`}</p></div><div class="inspector-section"><div class="eyebrow">VARIABLES USING THIS PROFILE</div>${activeVariables('profile', item.id).map((variable) => `<div class="detail-row"><strong>${StudioVariables.html(variable)}${variableGroup(variable) ? `<small class="variable-group">${escapeHtml(variableGroup(variable))}</small>` : ''}</strong><span>${escapeHtml(variable.diagnostic)}</span></div>`).join('') || '<p class="empty">No variables</p>'}</div>${item.default ? '<p class="hint">Variables without a named profile use ESMValCore defaults.</p>' : `<div class="inspector-section"><div class="eyebrow">STEPS</div><div class="step-list">${item.steps.map((step, index) => `<div class="step"><span class="step-index">${String(index + 1).padStart(2, '0')}</span><span>${escapeHtml(step.name)}</span></div>`).join('') || '<p class="empty">No steps</p>'}</div></div><div class="inspector-section"><button id="openBuilder" class="button primary">Open builder →</button><p class="hint">Search documented ESMValCore bricks and configure their parameters.</p></div>`}`;
   $('openBuilder')?.addEventListener('click', () => { state.builderProfile = item.id; state.builderBrick = ''; setTab('builder'); });
   mountNodeEditor(kind, item);
 }
@@ -1123,7 +1170,7 @@ function renderLibraryFacetOptions(facet) {
   const query = $(`${singular}FilterSearch`).value.toLowerCase().trim();
   const container = $(`${singular}FilterOptions`);
   const selected = libraryFilters[facet];
-  const options = libraryFacetOptions(facet).filter((item) => (item.label || item.value).toLowerCase().includes(query));
+  const options = libraryFacetOptions(facet).filter((item) => (facet === 'variables' ? StudioVariables.search(item.value) : (item.label || item.value).toLowerCase()).includes(query));
   let groups;
   if (facet === 'projects') {
     const isObservation = (item) => item.value === '__observations__' || observationProjects.has(item.value.toLowerCase());
@@ -1140,7 +1187,7 @@ function renderLibraryFacetOptions(facet) {
   }
   container.innerHTML = groups.map(([heading, items]) => !items.length ? '' : heading === 'hint'
     ? `<p class="facet-option-hint">${escapeHtml(items[0].label)}</p>`
-    : `${heading ? `<div class="facet-group-name">${escapeHtml(heading)}</div>` : ''}${items.map((item) => `<label class="facet-option ${item.value === '__observations__' ? 'facet-option-wide' : ''}"><input type="checkbox" data-value="${escapeHtml(item.value)}" ${selected.has(item.value) ? 'checked' : ''}><span>${escapeHtml(item.label || item.value)}</span><small>${item.count}</small></label>`).join('')}`).join('') || '<p class="facet-option-hint">No matching options.</p>';
+    : `${heading ? `<div class="facet-group-name">${escapeHtml(heading)}</div>` : ''}${items.map((item) => `<label class="facet-option ${item.value === '__observations__' ? 'facet-option-wide' : ''}"><input type="checkbox" data-value="${escapeHtml(item.value)}" ${selected.has(item.value) ? 'checked' : ''}><span>${facet === 'variables' ? StudioVariables.html(item.value) : escapeHtml(item.label || item.value)}</span><small>${item.count}</small></label>`).join('')}`).join('') || '<p class="facet-option-hint">No matching options.</p>';
   container.querySelectorAll('input[type="checkbox"]').forEach((input) => input.addEventListener('change', () => {
     if (input.checked) selected.add(input.dataset.value); else selected.delete(input.dataset.value);
     renderLibrary();
@@ -1162,7 +1209,7 @@ function renderActiveLibraryFilters() {
   }
   $('filterActiveCount').textContent = chips.length ? String(chips.length) : '';
   $('activeLibraryFilters').hidden = !chips.length;
-  $('activeLibraryFilters').innerHTML = chips.map((chip) => `<button type="button" class="filter-chip" data-facet="${chip.facet}" data-value="${escapeHtml(chip.value)}" aria-label="Remove ${escapeHtml(chip.label)} filter">${escapeHtml(chip.label)} <span aria-hidden="true">×</span></button>`).join('');
+  $('activeLibraryFilters').innerHTML = chips.map((chip) => `<button type="button" class="filter-chip" data-facet="${chip.facet}" data-value="${escapeHtml(chip.value)}" aria-label="Remove ${escapeHtml(chip.facet === 'variables' ? StudioVariables.text(chip.value) : chip.label)} filter" ${chip.facet === 'variables' ? `data-variable-description="${escapeHtml(StudioVariables.description(chip.value))}"` : ''}>${escapeHtml(chip.label)} <span aria-hidden="true">×</span></button>`).join('');
   $('activeLibraryFilters').querySelectorAll('button').forEach((button) => button.addEventListener('click', () => {
     if (button.dataset.facet === 'realm') $('realmFilter').value = '';
     else libraryFilters[button.dataset.facet].delete(button.dataset.value);
@@ -1172,13 +1219,23 @@ function renderActiveLibraryFilters() {
 }
 function renderLibrary() {
   if (!state.library) return;
-  const query = $('recipeSearch').value.toLowerCase().trim();
+  const terms = $('recipeSearch').value.toLowerCase().match(/\S+/g) || [];
   const realm = $('realmFilter').value;
-  const matching = uniqueLibraryRecipes((state.library || []).filter((item) => `${item.path} ${item.title || ''}`.toLowerCase().includes(query)
-    && (!realm || (realm === '__unspecified__' ? !item.realms?.length : item.realms?.includes(realm)))
-    && Object.keys(libraryFilters).every((facet) => matchesLibraryFilter(item, facet))));
+  const matching = uniqueLibraryRecipes(state.library.filter(item => {
+    if (realm && (realm === '__unspecified__' ? item.realms?.length : !item.realms?.includes(realm))) return false;
+    if (!Object.keys(libraryFilters).every(facet => matchesLibraryFilter(item, facet))) return false;
+    if (!terms.length) return true;
+    const variables = (item.variables || []).map(value => StudioVariables.search(value));
+    const searchable = [item.title, item.path, ...variables].join(' ').toLowerCase();
+    return terms.every(term => searchable.includes(term));
+  }));
+  matching.sort((a, b) => a.title.localeCompare(b.title) || a.path.localeCompare(b.path));
   $('recipeCount').textContent = matching.length;
-  $('recipeList').innerHTML = matching.map((item) => `<button class="recipe-entry ${state.name === item.path ? 'active' : ''}" data-path="${escapeHtml(item.path)}"><span class="recipe-entry-name">${escapeHtml(item.name.replace(/^recipe_/, '').replace(/\.yml$/, '').replaceAll('_', ' '))}</span><span class="recipe-entry-group" title="${escapeHtml(item.group)}">${escapeHtml(item.group === '.' ? 'Root' : item.group)}</span><span class="recipe-entry-realm">${escapeHtml(item.realms?.length ? item.realms.map(realmLabel).join(' · ') : 'Realm unspecified')}</span></button>`).join('') || '<p class="empty">No recipes match these filters.</p>';
+  $('recipeList').innerHTML = matching.map(item => `<button class="recipe-entry ${state.name === item.path ? 'active' : ''}" data-path="${escapeHtml(item.path)}">
+    <span class="recipe-entry-name">${escapeHtml(item.title)}</span>
+    <span class="recipe-entry-group" title="${escapeHtml(item.path)}">${escapeHtml(item.path)}</span>
+    <span class="recipe-entry-realm">${escapeHtml(item.realms?.length ? item.realms.map(realmLabel).join(' · ') : 'Realm unspecified')}</span>
+  </button>`).join('') || '<p class="empty">No recipes match these filters.</p>';
   $('recipeList').querySelectorAll('.recipe-entry').forEach((button) => button.addEventListener('click', () => openLibraryRecipe(button.dataset.path)));
   for (const facet of Object.keys(libraryFilters)) renderLibraryFacetOptions(facet);
   renderActiveLibraryFilters();
@@ -1191,13 +1248,15 @@ function clearGalleryFigures(owner = state) {
   for (const url of owner.galleryUrls || []) URL.revokeObjectURL(url);
   owner.galleryUrls = new Set();
 }
-function recipeCardMarkup(item) {
+function recipeCardMarkup(item, options = {}) {
   const name = item.name || item.path.split('/').pop();
   const title = item.title || name.replace(/^recipe_/, '').replace(/\.ya?ml$/, '').replaceAll('_', ' ');
   const figure = item.figure;
-  return `<button class="recipe-card" type="button" data-path="${escapeHtml(item.path)}" aria-label="Open recipe: ${escapeHtml(title)} (${escapeHtml(item.path)})">
-    <span class="recipe-card-figure"><span class="recipe-card-placeholder"><span aria-hidden="true">▧</span><span>${figure ? 'Loading figure…' : 'No example figure'}</span></span>${figure ? `<img data-figure="${escapeHtml(figure.url || '')}" data-figure-job="${escapeHtml(figure.jobId || '')}" data-figure-block="${escapeHtml(figure.blockId || '')}" data-figure-path="${escapeHtml(figure.recipePath || '')}" alt="${escapeHtml(figure.caption || `Example output for ${title}`)}" decoding="async" hidden><span class="example-label">${escapeHtml(figure.jobId ? 'Run output' : figure.blockId ? 'Latest run output' : 'Documentation example')}</span>` : ''}</span>
-    <span class="recipe-card-body"><span class="recipe-card-title">${escapeHtml(title)}</span><span class="recipe-card-meta">${escapeHtml(item.realms?.map(realmLabel).join(' · ') || 'ESMValTool recipe')}</span><span class="recipe-card-purpose">${escapeHtml(item.description?.trim() || `Analysis: ${title}`)}</span>${item.variables?.length ? `<span class="recipe-card-variables">${escapeHtml(item.variables.slice(0, 6).join(' · ') + (item.variables.length > 6 ? ` +${item.variables.length - 6}` : ''))}</span>` : ''}<span class="recipe-card-footer"><span title="${escapeHtml(item.path)}">${escapeHtml(name)}</span><span aria-hidden="true">↗</span></span></span>
+  const shared = options.sharedItem !== undefined;
+  const action = shared ? `data-shared-item="${escapeHtml(options.sharedItem)}"` : `data-path="${escapeHtml(item.path)}"`;
+  return `<button class="recipe-card" type="button" ${action} ${options.disabled ? 'disabled' : ''} aria-label="${shared ? 'Open results' : 'Open recipe'}: ${escapeHtml(title)} (${escapeHtml(item.path)})">
+    <span class="recipe-card-figure"><span class="recipe-card-placeholder"><span aria-hidden="true">▧</span><span>${figure ? 'Loading figure…' : shared ? 'No shared output figure' : 'No example figure'}</span></span>${figure ? `<img data-figure="${escapeHtml(figure.url || '')}" data-figure-result="${escapeHtml(figure.resultKey || '')}" data-figure-job="${escapeHtml(figure.jobId || '')}" data-figure-block="${escapeHtml(figure.blockId || '')}" data-figure-path="${escapeHtml(figure.recipePath || '')}" alt="${escapeHtml(figure.caption || `Example output for ${title}`)}" decoding="async" hidden><span class="example-label">${escapeHtml(figure.resultKey ? 'Shared run output' : figure.jobId ? 'Run output' : figure.blockId ? 'Latest run output' : 'Documentation example')}</span>` : ''}</span>
+    <span class="recipe-card-body"><span class="recipe-card-title">${escapeHtml(title)}</span><span class="recipe-card-meta">${escapeHtml(item.realms?.map(realmLabel).join(' · ') || 'ESMValTool recipe')}</span><span class="recipe-card-purpose">${escapeHtml(item.description?.trim() || `Analysis: ${title}`)}</span>${item.variables?.length ? `<span class="recipe-card-variables" data-variable-description="${escapeHtml(item.variables.map(value => StudioVariables.description(value)).join('\n'))}">${item.variables.slice(0, 6).map(value => StudioVariables.html(value, true)).join(' · ')}${item.variables.length > 6 ? ` +${item.variables.length - 6}` : ''}</span>` : ''}<span class="recipe-card-footer"><span title="${escapeHtml(item.path)}">${escapeHtml(name)}</span><span aria-hidden="true">↗</span></span></span>
   </button>`;
 }
 function renderRecipeGallery(items) {
@@ -1239,6 +1298,16 @@ function observeGalleryFigures(container, root, owner = state) {
 }
 async function galleryFigureSource(image, signal) {
   const fallback = image.dataset.figure;
+  const resultKey = image.dataset.figureResult;
+  if (resultKey) {
+    if (!/^shared:[a-f0-9]{16}:[a-f0-9]{16}:\d+$/.test(resultKey)) throw Error('Invalid shared recipe');
+    const base = resultApiBase(resultKey);
+    const outputs = await api(`${base}/outputs`, {signal});
+    const previewable = outputs.files.filter(file => file.size <= 25 * 1024 * 1024);
+    const figure = previewable.find(file => file.kind === 'image') || previewable.find(file => file.kind === 'pdf');
+    if (!figure) throw Error('No output figure yet');
+    return {path: `/api${base}/output?${new URLSearchParams({path: figure.path})}`, label: 'Shared run output', caption: figure.path};
+  }
   let jobId = image.dataset.figureJob;
   const blockId = image.dataset.figureBlock;
   try {
@@ -1289,7 +1358,7 @@ async function loadGalleryFigure(image, signal, owner = state) {
   }
 }
 async function openLibraryRecipe(path, background = false) {
-  const tab = state.runAccess ? 'results' : 'pipeline';
+  const tab = 'about';
   if (state.libraryPath === path && state.yaml && !state.evaluationRecipe) { setTab(tab, 'editor'); return true; }
   if (!canReplaceRecipe()) return;
   const current = state.yaml;
@@ -1330,25 +1399,26 @@ function resourceProfile(path) {
   // contain an entirely different workload.
   return path ? state.resourceCatalogue?.profiles?.[path] : null;
 }
-function mergeStorage(...values) {
-  return [...new Set(values.flatMap(value => (value || '').split('+')).filter(Boolean))].sort().join('+');
-}
 function resourceDescription(profile) {
   if (!profile) return 'No matching run history. Review the fallback resources before submitting.';
   const used = profile.used;
   return `${profile.status === 'success' ? 'Completed run' : 'Unsuccessful run'} · ${profile.date || 'date unknown'} · measured ${used.memory_gb ?? '?'} GB memory, ${used.walltime_seconds ?? '?'} seconds, ${used.jobfs_gb ?? '?'} GB jobfs. ${profile.warnings.join(' ')} CPU count retains the historical allocation; it is not an optimized minimum. Historical max_parallel_tasks: ${profile.max_parallel_tasks ?? 'unknown'}.`;
 }
 function batchItemSettings(item, base = settings()) {
-  let value = {...base};
-  if ($('useResourceHistory').checked) {
+  let value = {...base, ...(item.savedSettings || {})};
+  if (item.savedSettings) {
+    for (const key of state.resourceEdited || []) value[key] = base[key];
+    value.work_dir = base.work_dir;
+    value.project = base.project;
+  }
+  if (!item.savedSettings && $('useResourceHistory').checked) {
     const profile = resourceProfile(item.path);
     if (profile) {
       value = {...value, ...profile.suggested};
-      value.storage = mergeStorage(base.storage, profile.storage.join('+'));
+      if (!state.resourceEdited?.has('storage')) value.suggested_storage = profile.storage.join('+');
       for (const key of state.resourceEdited || []) value[key] = base[key];
     }
   }
-  if (item.detectedStorage) value.storage = mergeStorage(value.storage, item.detectedStorage);
   return value;
 }
 function resourceSummary(value) {
@@ -1369,6 +1439,10 @@ async function prepareResourceDefaults() {
     if (!state.resourceCatalogue) state.resourceCatalogue = await api('/remote/resource-profiles');
     if (request !== resourceRequest) return;
     applyResourceDefaults();
+    // Discover account paths automatically, after applying recipe estimates.
+    // A provisioned account profile skips this extra round trip entirely.
+    if (!$('project').value.trim() || !$('work_dir').value.trim()
+        || (!$('config_dir').value.trim() && !$('config_file').value.trim())) await probeRemote(true);
   } catch (error) {
     if (request === resourceRequest) $('resourceHistoryStatus').textContent = `Run history unavailable: ${error.message}. Review resources manually.`;
   } finally {
@@ -1377,18 +1451,19 @@ async function prepareResourceDefaults() {
 }
 function applyResourceDefaults() {
   const enabled = $('useResourceHistory').checked;
-  const items = state.runBatch?.items || [{path: state.libraryPath}];
+  const historyPath = state.libraryPath || state.demoResourcePath;
+  const items = state.runBatch?.items || [{path: historyPath}];
   const matched = items.filter(item => resourceProfile(item.path));
   if (!state.runBatch) {
-    const profile = enabled ? resourceProfile(state.libraryPath) : null;
+    const profile = enabled ? resourceProfile(historyPath) : null;
     const value = {...state.resourceBase, ...(profile?.suggested || {})};
-    value.storage = mergeStorage(value.storage, profile?.storage.join('+'));
     for (const key of resourceFields) if (!state.resourceEdited.has(key)) $(key).value = value[key];
   }
   $('resourceHistoryStatus').textContent = enabled
     ? `${matched.length} of ${items.length} recipes have run history. ${state.runBatch ? 'Each job uses its own estimate; editing a resource below overrides that field for every job.' : 'Estimates are editable below.'} Review after changing datasets, years, parallelism or software. Preflight adds storage from your Gadi data configuration.`
     : 'Using the resource fields below for every job. Preflight adds storage from your Gadi data configuration.';
-  if (!state.runBatch) $('resourceHistoryStatus').textContent += ' ' + resourceDescription(resourceProfile(state.libraryPath));
+  if (!state.runBatch) $('resourceHistoryStatus').textContent += ' ' + resourceDescription(resourceProfile(historyPath));
+  if (state.demoResourcePath) $('resourceHistoryStatus').textContent += ' This short demo uses the estimates from its parent Python example.';
   $('resourceHistoryDetails').replaceChildren();
   const policy = document.createElement('p');
   policy.textContent = `${state.resourceCatalogue?.source || ''}. ${state.resourceCatalogue?.policy || ''} Log storage paths are incomplete and may include attempted inputs.`;
@@ -1441,7 +1516,7 @@ $('settingsModal').addEventListener('keydown', (event) => {
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
   }
 });
-$('studioSettingsForm').addEventListener('submit', (event) => {
+$('studioSettingsForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   if (state.batchBusy) return;
   const previous = Object.fromEntries(['project', 'config_file', ...Object.values(dataSettingsFields)].map(key => [key, $(key).value]));
@@ -1452,10 +1527,13 @@ $('studioSettingsForm').addEventListener('submit', (event) => {
     $(key).value = value;
   }
   if ($('config_dir').value) $('config_file').value = '';
-  try { syncRuntimeFields(); settings(); }
+  try {
+    syncRuntimeFields(); settings();
+    await post('/remote/defaults', JSON.parse(localStorage.getItem(settingsKey)));
+  }
   catch (error) {
     for (const [key, value] of Object.entries(previous)) $(key).value = value;
-    syncRuntimeFields();
+    syncRuntimeFields(); settings();
     $('settingsError').textContent = `Could not save settings: ${error.message}`;
     $('settingsError').hidden = false;
     return;
@@ -1466,7 +1544,11 @@ $('studioSettingsForm').addEventListener('submit', (event) => {
   refreshNativeInputSettings();
   toast('Studio settings saved.');
 });
-$('project').addEventListener('change', () => { settings(); });
+$('project').addEventListener('change', async () => {
+  settings();
+  try { await post('/remote/defaults', JSON.parse(localStorage.getItem(settingsKey))); }
+  catch (error) { toast(`Could not save account defaults: ${error.message}`, true); }
+});
 
 let monitorVersion = 0;
 let monitorBusy = false;
@@ -1474,7 +1556,7 @@ const monitorPageSize = 25;
 const monitorSelection = new Set();
 function monitorConnection() { return {}; }
 function showMonitorAccess(message, checking = false) {
-  $('monitorAccessPanel').hidden = !state.areSession;
+  $('monitorAccessPanel').hidden = !state.areSession || state.view === 'shared';
   $('monitorAccessStatus').textContent = message;
   $('retryMonitorAccess').disabled = checking;
 }
@@ -1644,10 +1726,10 @@ async function loadAnalysis3Versions() {
     }
     state.analysis3Loaded = true;
     $('analysis3Status').textContent = result.modules.length
-      ? 'Versions available on Gadi. The chosen version applies to each recipe in the batch; preflight checks ESMValTool availability.'
+      ? 'Versions available on Gadi. The chosen version applies to each recipe in the batch; PBS loads it when the job starts.'
       : 'No analysis3 modules found. Use the current/custom environment or check access to gdata/xp65.';
   } catch (error) {
-    if (version === monitorVersion) $('analysis3Status').textContent = `Could not list analysis3 versions: ${error.message}. You can still use the current/custom environment.`;
+    if (version === monitorVersion) $('analysis3Status').textContent = `Could not list analysis3 versions: ${error.message}. Saved modules can still be submitted to PBS.`;
   } finally { state.analysis3Loading = false; $('refreshAnalysis3').disabled = false; }
 }
 function syncRuntimeFields() {
@@ -1695,13 +1777,22 @@ function openMonitorBatch(paths) {
   $('runModal').hidden = false;
   prepareResourceDefaults();
 }
+function preflightDetails(checks = []) {
+  const row = check => `<div class="review-check ${escapeHtml(check.level)}"><span>${check.level === 'ok' ? '✓' : check.level === 'error' ? '×' : '!'}</span><b>${escapeHtml(check.label)}</b><span>${escapeHtml(check.detail)}</span></div>`;
+  const errors = checks.filter(check => check.level === 'error');
+  const warnings = checks.filter(check => check.level === 'warning');
+  const passed = checks.filter(check => check.level === 'ok');
+  const details = (items, label) => items.length ? `<details><summary>${items.length} ${label}</summary>${items.map(row).join('')}</details>` : '';
+  return errors.map(row).join('') + details(warnings, warnings.length === 1 ? 'non-blocking warning' : 'non-blocking warnings')
+    + details(passed, passed.length === 1 ? 'check passed' : 'checks passed');
+}
 function renderBatch() {
   const batch = state.runBatch;
   if (!batch) return;
   if (batch.evaluationBlock) return renderEvaluationBatch();
   const count = batch.items.length;
   $('batchSummary').textContent = `${count} recipe${count === 1 ? '' : 's'} / ${count} PBS job${count === 1 ? '' : 's'} · ${$('analysis3_module').value || 'Current/custom environment'} · Resources shown per recipe below · Charging project: ${$('project').value || 'not set'}`;
-  $('batchRecipes').innerHTML = batch.items.map((item, index) => `<div class="batch-item"><div><strong>${escapeHtml(item.path)}</strong><span>${escapeHtml(item.status)}${item.job ? ` · ${escapeHtml(item.job.job_id)}` : ''}</span><p>${escapeHtml(resourceSummary(batchItemSettings(item)))}</p><p>${escapeHtml(resourceDescription(resourceProfile(item.path)))}</p>${item.error ? `<p class="batch-error">${escapeHtml(item.error)}</p>` : ''}${item.checks ? `<details><summary>Preflight details</summary>${item.checks.map((check) => `<p>${escapeHtml(check.level)} · ${escapeHtml(check.label)}: ${escapeHtml(check.detail)}</p>`).join('')}</details>` : ''}</div>${!batch.closed && !state.batchBusy ? `<button class="button ghost small-button" data-batch-remove="${index}" type="button" aria-label="Remove ${escapeHtml(item.path)}">Remove</button>` : ''}</div>`).join('');
+  $('batchRecipes').innerHTML = batch.items.map((item, index) => `<div class="batch-item"><div><strong>${escapeHtml(item.path)}</strong><span>${escapeHtml(item.status)}${item.job ? ` · ${escapeHtml(item.job.job_id)}` : ''}</span><p>${escapeHtml(resourceSummary(item.reviewedSettings || batchItemSettings(item)))}</p><p>${escapeHtml(resourceDescription(resourceProfile(item.path)))}</p>${item.error ? `<p class="batch-error">${escapeHtml(item.error)}</p>` : ''}${preflightDetails(item.checks || [])}</div>${!batch.closed && !state.batchBusy ? `<button class="button ghost small-button" data-batch-remove="${index}" type="button" aria-label="Remove ${escapeHtml(item.path)}">Remove</button>` : ''}</div>`).join('');
 }
 function setBatchBusy(busy) {
   state.batchBusy = busy;
@@ -1735,7 +1826,6 @@ async function submitBatch() {
             if (!item.yaml) item.yaml = (await api('/recipes/' + item.path.split('/').map(encodeURIComponent).join('/'))).yaml;
             const result = await post('/remote/preflight', {yaml: item.yaml, settings: batchItemSettings(item, runSettings)});
             item.reviewedSettings = result.settings || batchItemSettings(item, runSettings);
-            item.detectedStorage = item.reviewedSettings.storage;
             item.checks = result.checks;
             item.status = result.ready ? 'Ready' : 'Blocked';
           } catch (error) { item.status = 'Blocked'; item.error = error.message; }
@@ -1744,20 +1834,22 @@ async function submitBatch() {
           renderBatch();
         }
       }));
-      if (!state.batchStop && batch.items.every((item) => item.status === 'Ready')) {
+      const ready = batch.items.filter(item => item.status === 'Ready').length;
+      if (!state.batchStop && checked === batch.items.length && ready) {
         state.reviewSignature = reviewSignature();
-        $('submitButton').textContent = `Queue ${batch.items.length} jobs ↗`;
-        $('batchProgress').textContent = `All ${batch.items.length} recipes passed preflight. Review the details and resources above, then queue the jobs.`;
+        $('submitButton').textContent = `Queue ${ready} ready ${ready === 1 ? 'job' : 'jobs'} ↗`;
+        $('batchProgress').textContent = `${ready} ready · ${checked - ready} blocked. Review the results before queueing the ready recipes.`;
       } else {
         $('batchProgress').textContent = state.batchStop ? 'Checks stopped. No jobs submitted. Review & check to start again.' : 'No jobs submitted. Remove blocked recipes or fix their settings, then review & check again.';
       }
     } else {
       // Sequential submission stops at the first failure; never automatically retry qsub.
       let submitted = 0;
-      for (const item of batch.items) {
+      const ready = batch.items.filter(item => item.status === 'Ready');
+      for (const item of ready) {
         if (state.batchStop) break;
         item.status = 'Submitting'; renderBatch();
-        $('batchProgress').textContent = `Submitting ${submitted + 1} of ${batch.items.length} recipes…`;
+        $('batchProgress').textContent = `Submitting ${submitted + 1} of ${ready.length} ready recipes…`;
         try {
           item.job = await post('/remote/submit', {yaml: item.yaml, recipe_path: item.path, settings: item.reviewedSettings});
           item.status = 'Submitted'; submitted++;
@@ -1814,9 +1906,11 @@ $('stopBatch').addEventListener('click', () => {
   $('batchProgress').textContent = 'Stopping after the current requests finish…';
 });
 
-function restoreSettings() {
+function restoreSettings(accountDefaults = {}) {
   try {
-    const saved = JSON.parse(localStorage.getItem(settingsKey) || '{}');
+    const saved = {...JSON.parse(localStorage.getItem(settingsKey) || '{}'), ...accountDefaults};
+    if (accountDefaults.config_dir) saved.config_file = '';
+    if (accountDefaults.config_file) saved.config_dir = '';
     if (!saved.username && /^[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+$/.test(saved.host || '')) {
       [saved.username, saved.host] = saved.host.split('@');
     }
@@ -1827,24 +1921,24 @@ function restoreSettings() {
   } catch (_) {}
   renderStudioSettings();
 }
-async function probeRemote() {
+async function probeRemote(defaultsOnly = false) {
   $('probeResult').textContent = 'Connecting…';
   $('probeError').hidden = true;
   $('probeError').textContent = '';
   try {
-    const s = settings(); const result = await post('/remote/probe', { host: s.host, username: s.username, esmvaltool_command: s.esmvaltool_command, setup_command: s.setup_command, analysis3_module: s.analysis3_module, moppy_source: s.moppy_source });
-    if (s.esmvaltool_command === 'esmvaltool' && result.esmvaltool_path) $('esmvaltool_command').value = result.esmvaltool_path;
+    const s = settings(); const result = await post('/remote/probe', { defaults_only: defaultsOnly, host: s.host, username: s.username, esmvaltool_command: s.esmvaltool_command, setup_command: s.setup_command, analysis3_module: s.analysis3_module, moppy_source: s.moppy_source });
+    // Do not overwrite edits made while SSH discovery was in flight, or apply
+    // paths from an account/runtime that has since been changed.
+    if (['host', 'username', 'esmvaltool_command', 'setup_command', 'analysis3_module'].some(key => $(key).value.trim() !== s[key])) return;
+    if (s.esmvaltool_command === 'esmvaltool' && !s.analysis3_module && result.esmvaltool_path) $('esmvaltool_command').value = result.esmvaltool_path;
     if (!$('project').value.trim() && result.project) $('project').value = result.project;
     const project = $('project').value.trim();
-    if (!s.config_dir && !s.config_file && result.config_file) $('config_file').value = result.config_file;
-    if (!s.config_dir && !s.config_file && result.config_dir) $('config_dir').value = result.config_dir;
-    if (!s.work_dir && project && result.user) $('work_dir').value = `/scratch/${project}/${result.user}/esmval-gui-jobs`;
-    if (!s.storage && project) {
-      const executableProject = (result.esmvaltool_path || s.esmvaltool_command).match(/^\/g\/data\/([A-Za-z0-9_-]+)\//)?.[1];
-      const paths = [`scratch/${project}`, ...(executableProject ? [`gdata/${executableProject}`] : []), ...(result.storage_paths || [])];
-      $('storage').value = [...new Set(paths)].join('+');
+    if (!$('config_dir').value.trim() && !$('config_file').value.trim()) {
+      if (result.config_dir) $('config_dir').value = result.config_dir;
+      else if (result.config_file) $('config_file').value = result.config_file;
     }
-    $('probeResult').textContent = result.pbs === 'yes' ? (result.esmvaltool_path ? 'PBS and ESMValTool ready' : 'PBS ready · ESMValTool executable not found') : 'PBS unavailable';
+    if (!$('work_dir').value.trim() && project && result.user) $('work_dir').value = `/scratch/${project}/${result.user}/esmval-gui-jobs`;
+    $('probeResult').textContent = result.pbs === 'yes' ? (result.esmvaltool_path ? 'PBS and ESMValTool ready' : defaultsOnly ? 'PBS available' : 'PBS available · runtime unverified in this session') : 'PBS unavailable';
     $('connectionBadge').textContent = result.execution_mode === 'local' ? (state.areSession ? 'ARE · direct PBS' : 'Direct PBS') : (result.pbs === 'yes' ? 'Gadi connected' : 'SSH connected');
     $('connectionBadge').classList.add('connected'); settings(); if (!state.runBatch) checkMonitorAccess();
   } catch (err) {
@@ -1863,11 +1957,16 @@ async function previewScript(expand = true) {
     if (item && !item.yaml) item.yaml = state.runBatch?.evaluationBlock
       ? (await post('/evaluation-blocks/preview', {recipe_path: item.path, dataset_yaml: state.runBatch.evaluationBlock.dataset_yaml})).yaml
       : (await api('/recipes/' + item.path.split('/').map(encodeURIComponent).join('/'))).yaml;
-    const result = await post('/remote/preview', { yaml: item ? item.yaml : state.yaml, settings: item ? batchItemSettings(item) : settings() }); $('pbsScript').textContent = result.script; if (expand) document.querySelector('.script-preview').open = true; return true; }
+    const result = await post('/remote/preview', { yaml: item ? item.yaml : state.yaml, settings: item ? item.reviewedSettings || batchItemSettings(item) : state.reviewedSettings || settings() }); $('pbsScript').textContent = result.script; if (expand) document.querySelector('.script-preview').open = true; return true; }
   catch (err) { $('submitError').hidden = false; $('submitError').textContent = err.message; toast(err.message, true); return false; }
 }
 function reviewSignature() { return JSON.stringify({recipes: state.runBatch ? state.runBatch.items.map(item => ({path: item.path, yaml: item.yaml, settings: batchItemSettings(item)})) : state.yaml, settings: settings()}); }
 function clearRunReview() {
+  state.reviewedSettings = null;
+  for (const item of state.runBatch?.items || []) {
+    delete item.reviewedSettings;
+    if (!state.runBatch.closed) { item.status = 'Not checked'; item.checks = null; item.error = ''; }
+  }
   state.reviewSignature = null;
   $('runReview').hidden = true;
   $('runReview').replaceChildren();
@@ -1884,15 +1983,17 @@ async function submitJob() {
   if (state.reviewSignature !== signature) {
     clearRunReview(); button.disabled = true; button.textContent = 'Checking Gadi…';
     try {
-      if (!await previewScript(false)) return;
-      const result = await post('/remote/preflight', {yaml: state.yaml, settings: settings()});
+      const requested = settings();
+      if ($('useResourceHistory').checked && !state.resourceEdited?.has('storage')) {
+        requested.suggested_storage = resourceProfile(state.libraryPath || state.demoResourcePath)?.storage.join('+') || '';
+      }
+      const result = await post('/remote/preflight', {yaml: state.yaml, settings: requested});
       if (reviewSignature() !== signature) return;
-      if (result.settings) $('storage').value = result.settings.storage;
-      const reviewedSignature = reviewSignature();
-      if (!await previewScript(false) || reviewSignature() !== reviewedSignature) return;
+      state.reviewedSettings = result.settings;
+      if (result.ready && (!await previewScript(false) || reviewSignature() !== signature)) return;
       $('runReview').hidden = false;
-      $('runReview').innerHTML = `<strong>${escapeHtml(result.summary.title)} · ${result.ready ? 'Ready for your review' : 'Fix blocking checks'}</strong><p>${escapeHtml(`${$('project').value} · ${$('queue').value} · ${$('walltime').value} · ${$('ncpus').value} CPU · ${$('memory_gb').value} GB`)}</p>${result.checks.map((check) => `<div class="review-check ${escapeHtml(check.level)}"><span>${check.level === 'ok' ? '✓' : check.level === 'error' ? '×' : '!'}</span><b>${escapeHtml(check.label)}</b><span>${escapeHtml(check.detail)}</span></div>`).join('')}`;
-      if (result.ready) state.reviewSignature = reviewedSignature;
+      $('runReview').innerHTML = `<strong>${escapeHtml(result.summary.title)} · ${result.ready ? 'Ready to queue' : 'Fix blocking checks'}</strong><p>${escapeHtml([requested.project, requested.queue, resourceSummary(result.settings || requested)].join(' · '))}</p>${preflightDetails(result.checks)}`;
+      if (result.ready) state.reviewSignature = signature;
     } catch (err) { $('submitError').hidden = false; $('submitError').textContent = err.message; toast(err.message, true); }
     finally { if (!$('runReview').hidden) $('runReview').scrollIntoView({block: 'nearest', behavior: 'smooth'}); button.disabled = false; button.textContent = state.reviewSignature === reviewSignature() ? 'Queue job ↗' : 'Review & check ↗'; }
     return;
@@ -1900,7 +2001,7 @@ async function submitJob() {
   button.disabled = true; button.textContent = 'Submitting…';
   $('submitError').hidden = true;
   try {
-    const result = await post('/remote/submit', {yaml: state.yaml, settings: settings(), recipe_path: state.libraryPath});
+    const result = await post('/remote/submit', {yaml: state.yaml, settings: state.reviewedSettings, recipe_path: state.libraryPath});
     $('runModal').hidden = true; clearRunReview(); toast('Submitted PBS job ' + result.job_id);
     state.jobsOffset = 0;
     if (state.runAccess) {
@@ -1947,14 +2048,16 @@ function syncRunContext() {
 function clearSelectedJob() {
   state.jobRequest++; state.selectedJob = null; state.selectedRun = null; state.jobState = null;
   state.jobLoading = null; state.jobStatusFailed = false;
-  state.outputFiles = []; clearOutputPreview(); clearReport(); renderOutputFiles();
+  if (state.view !== 'shared') {
+    state.outputFiles = []; clearOutputPreview(); clearReport(); renderOutputFiles();
+    $('outputsSummary').textContent = 'Select a run to view its results.';
+    $('outputStatus').textContent = '';
+    $('reportStatus').textContent = 'Select a run to view its report.';
+  }
   $('jobDetails').hidden = true; $('logsEmpty').hidden = false;
   $('logsEmpty').textContent = 'Select a run to view its logs.';
   $('stdoutLog').textContent = ''; $('stderrLog').textContent = '';
   $('resultsLogs').disabled = true; $('resultsRunStatus').textContent = '';
-  $('outputsSummary').textContent = 'Select a run to view its results.';
-  $('outputStatus').textContent = '';
-  $('reportStatus').textContent = 'Select a run to view its report.';
   for (const id of ['resultsRun', 'logsRun']) $(id).value = '';
 }
 function runState(job) { return job.cancelled ? 'cancelled' : job.state || job.last_status?.state || 'unchecked'; }
@@ -2115,11 +2218,10 @@ async function selectJob(id, record = null) {
     const outputs = outputsResult.value;
     state.outputFiles = outputs.files;
     updateReport(outputs);
-    if (!outputs.reports?.length && outputs.files.length) setResultsMode('files');
     $('outputsSummary').textContent = outputs.available ? `${outputs.files.length} files · ${outputs.root}${outputs.truncated ? ' · listing limit reached; narrow the run output collection' : ''}` : outputs.detail;
     $('outputStatus').textContent = outputs.detail || (outputs.files.length ? '' : 'No outputs yet. Refresh after the job starts writing results.');
     renderOutputFiles();
-    if (!state.outputPath && outputs.files.length) {
+    if (!state.outputPath && outputs.files.length && !$('resultFiles').hidden) {
       const first = outputs.files.find((file) => ['image', 'pdf'].includes(file.kind)) || outputs.files.find((file) => file.kind !== 'html');
       if (first) previewOutput(first.path);
     }
@@ -2149,53 +2251,51 @@ function setResultsMode(mode) {
 function clearReport() {
   state.reportRequest++;
   state.reportPath = null;
-  // Removing src from a loaded iframe navigates it to about:blank and creates
-  // an extra browser Back stop. Remove its browsing context instead.
-  const frame = $('reportFrame').cloneNode(false);
-  frame.hidden = true;
-  frame.removeAttribute('src');
-  $('reportFrame').replaceWith(frame);
+  clearFigureGallery();
   $('reportToolbar').hidden = true;
-  $('openReport').removeAttribute('href');
   $('reportStatus').hidden = false;
-  $('reportStatus').textContent = 'Loading report…';
+  $('reportStatus').textContent = 'Loading figure gallery…';
+}
+function currentResult() {
+  return state.view === 'shared' ? state.sharedResult || null : state.selectedJob;
+}
+function resultApiBase(key) {
+  if (!key) throw Error('Select a result first');
+  if (key.startsWith('shared:')) {
+    const [, space, result, item] = key.split(':');
+    return `/shared-spaces/${space}/results/${result}${item === undefined ? '' : `/items/${item}`}`;
+  }
+  return `/jobs/${key}`;
 }
 function updateReport(outputs) {
   const reports = outputs.reports || [];
   const previous = state.reportPath;
-  $('reportSelect').innerHTML = reports.map((path) => `<option value="${escapeHtml(path)}">${escapeHtml(path)}</option>`).join('');
-  if (!reports.length) {
-    clearReport();
-    $('reportStatus').textContent = !outputs.available ? outputs.detail : 'No HTML report yet. ESMValTool writes index.html when it finishes a run. Use Files to inspect available plots and data, or refresh after the run completes.';
-    return;
+  $('reportSelect').innerHTML = reports.length
+    ? reports.map((path) => `<option value="${escapeHtml(path)}">${escapeHtml(path)}</option>`).join('')
+    : '<option value="">Available figures</option>';
+  $('reportToolbar').hidden = !outputs.available;
+  if (!outputs.available) {
+    clearReport(); $('reportStatus').textContent = outputs.detail; return;
   }
-  $('reportToolbar').hidden = false;
-  $('reportSelect').value = reports.includes(previous) ? previous : reports[0];
-  if (activeRunTab() === 'results' && (!previous || !reports.includes(previous))) loadReport($('reportSelect').value);
+  const path = reports.includes(previous) ? previous : reports[0] || '';
+  $('reportSelect').value = path;
+  if (['results', 'shared'].includes(activeRunTab()) && (previous !== path || !figureGallery.data)) loadReport(path);
 }
 async function loadReport(path) {
-  if (!path || !state.selectedJob) return;
+  if (!currentResult()) return;
   const request = ++state.reportRequest;
-  const job = state.selectedJob;
+  const job = currentResult();
   state.reportPath = path;
+  clearFigureGallery();
   $('reportStatus').hidden = false;
-  $('reportStatus').textContent = 'Loading report…';
-  $('reportFrame').hidden = true;
-  $('openReport').removeAttribute('href');
+  $('reportStatus').textContent = 'Loading figure gallery…';
   try {
-    const result = await api(`/jobs/${job}/report?path=${encodeURIComponent(path)}`);
-    if (request !== state.reportRequest || job !== state.selectedJob) return;
-    const url = appUrl(result.url);
-    // Start a fresh browsing context, including when returning from a linked
-    // SVG/PDF document. This also resets the report's scroll position.
-    const frame = $('reportFrame').cloneNode(false);
-    frame.onload = () => { if (request === state.reportRequest) $('reportStatus').hidden = true; };
-    frame.src = url;
-    frame.hidden = false;
-    $('reportFrame').replaceWith(frame);
-    $('openReport').href = url;
+    const result = await api(`${resultApiBase(job)}/gallery?path=${encodeURIComponent(path)}`);
+    if (request !== state.reportRequest || job !== currentResult()) return;
+    renderFigureGallery(result, job);
+    $('reportStatus').hidden = true;
   } catch (error) {
-    if (request !== state.reportRequest) return;
+    if (request !== state.reportRequest || job !== currentResult()) return;
     state.reportPath = null;
     $('reportStatus').textContent = error.message;
   }
@@ -2221,13 +2321,13 @@ function renderOutputFiles() {
   $('outputFiles').innerHTML = files.map((file) => `<button class="output-file ${file.path === state.outputPath ? 'selected' : ''}" data-path="${escapeHtml(file.path)}"><strong>${escapeHtml(file.name)}</strong><small>${escapeHtml(file.path)}</small><span>${escapeHtml(file.kind.toUpperCase())} · ${fileSize(file.size)}</span></button>`).join('') || '<p class="empty">No matching files.</p>';
 }
 function outputUrl(path, download = false) {
-  const url = appUrl(`api/jobs/${state.selectedJob}/output`);
+  const url = appUrl(`api${resultApiBase(currentResult())}/output`);
   url.searchParams.set('path', path);
   if (download) url.searchParams.set('download', 'true');
   return url;
 }
-async function outputResponse(url) {
-  const response = await fetch(url, {headers: requestHeaders()});
+async function outputResponse(url, options = {}) {
+  const response = await fetch(url, {...options, headers: requestHeaders()});
   if (!response.ok) {
     if (response.status === 401) showAuth('The session is no longer authenticated. Reload Studio from ARE.');
     const error = await response.json().catch(() => ({}));
@@ -2297,7 +2397,7 @@ async function downloadOutput() {
   } catch (err) { $('outputStatus').textContent = err.message; }
 }
 document.querySelectorAll('[data-tab]').forEach((button) => button.addEventListener('click', () => setTab(button.dataset.tab)));
-document.querySelectorAll('[data-view]').forEach((button) => button.addEventListener('click', () => setView(button.dataset.view)));
+document.querySelectorAll('[data-view]').forEach((button) => button.addEventListener('click', () => setView(button.dataset.view === 'evaluations' ? state.evaluationView || 'evaluations' : button.dataset.view)));
 $('resumeRecipe').addEventListener('click', () => setView('editor'));
 const newRecipeForm = $('newRecipeForm');
 attachScriptPicker(newRecipeForm.querySelector('.recipe-form-section:last-of-type'), newRecipeForm.elements.script_path);
@@ -2460,24 +2560,31 @@ $('configRemoteForm').addEventListener('submit', async (event) => {
 });
 $('saveFile').addEventListener('click', () => saveRecipe());
 $('saveRecipeAs').addEventListener('click', () => saveRecipe(true));
+$('exportNotebook').addEventListener('click', exportRecipeNotebook);
 document.addEventListener('keydown', (event) => {
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && !$('recipeWorkspace').hidden) {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && state.view === 'editor') {
     event.preventDefault(); saveRecipe(event.shiftKey);
   }
 });
-$('runButton').addEventListener('click', () => { if (globalThis.StudioUX?.ensureApplied() === false) return; if (!state.yaml) return toast('Open a recipe first.', true); restoreEvaluationWorkDir(); state.runBatch = null; $('batchReview').hidden = true; $('runTitle').textContent = 'Run on Gadi'; $('submitButton').disabled = false; clearRunReview(); $('runModal').hidden = false; prepareResourceDefaults(); });
-$('closeScriptViewer').addEventListener('click', closeScriptViewer);
-$('scriptModal').addEventListener('click', (event) => { if (event.target === $('scriptModal')) closeScriptViewer(); });
-document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !$('scriptModal').hidden) closeScriptViewer(); });
-$('copyScriptSource').addEventListener('click', async () => {
-  try { await navigator.clipboard.writeText(scriptViewerSource); toast('Script source copied.'); }
-  catch (_) { toast('Could not copy script source.', true); }
+$('openDemoRecipe').addEventListener('click', async () => {
+  if (!canReplaceRecipe()) return;
+  const current = state.yaml;
+  const request = (state.libraryRequest = (state.libraryRequest || 0) + 1);
+  $('openDemoRecipe').disabled = true;
+  try {
+    const demo = await api('/demo/recipe');
+    if (request !== state.libraryRequest || state.yaml !== current) return;
+    setRecipe(demo.yaml, 'recipe_access_nri_demo.yml');
+    state.demoResourcePath = demo.resource_profile_path;
+  } catch (error) { toast(error.message, true); }
+  finally { $('openDemoRecipe').disabled = false; }
 });
+$('runButton').addEventListener('click', () => { if (globalThis.StudioUX?.ensureApplied() === false) return; if (!state.yaml) return toast('Open a recipe first.', true); restoreEvaluationWorkDir(); state.runBatch = null; $('batchReview').hidden = true; $('runTitle').textContent = 'Run on Gadi'; $('submitButton').disabled = false; clearRunReview(); $('runModal').hidden = false; prepareResourceDefaults(); });
 $('closeModal').addEventListener('click', () => { if (!state.batchBusy) { $('runModal').hidden = true; restoreEvaluationWorkDir(); } });
 $('runModal').addEventListener('click', (event) => { if (event.target === $('runModal') && !state.batchBusy) { $('runModal').hidden = true; restoreEvaluationWorkDir(); } });
 $('runModal').addEventListener('input', (event) => { if (event.target.matches('input,select,textarea')) { if (resourceFields.includes(event.target.id)) state.resourceEdited?.add(event.target.id); clearRunReview(); if (state.runBatch) renderBatch(); } });
 $('runModal').addEventListener('change', (event) => { if (event.target.matches('input,select,textarea')) { if (resourceFields.includes(event.target.id)) state.resourceEdited?.add(event.target.id); clearRunReview(); if (state.runBatch) renderBatch(); } });
-$('probeButton').addEventListener('click', probeRemote); $('previewButton').addEventListener('click', previewScript); $('submitButton').addEventListener('click', submitJob);
+$('probeButton').addEventListener('click', () => probeRemote()); $('previewButton').addEventListener('click', previewScript); $('submitButton').addEventListener('click', submitJob);
 $('refreshJobs').addEventListener('click', refreshJobs);
 $('refreshLog').addEventListener('click', () => state.selectedJob ? selectJob(state.selectedJob, state.selectedRun) : refreshJobs());
 $('outputSearch').addEventListener('input', renderOutputFiles);
@@ -2497,9 +2604,16 @@ $('refreshResults').addEventListener('click', async () => {
   if (!state.selectedJob) $('reportStatus').textContent = 'No runs selected. Browse run history to choose a previous run.';
 });
 $('reportMode').addEventListener('click', () => setResultsMode('report'));
-$('filesMode').addEventListener('click', () => setResultsMode('files'));
+$('filesMode').addEventListener('click', () => {
+  setResultsMode('files');
+  if (!state.outputPath) {
+    const first = state.outputFiles.find(file => ['image', 'pdf'].includes(file.kind)) || state.outputFiles.find(file => file.kind !== 'html');
+    if (first) previewOutput(first.path);
+  }
+});
 $('reportSelect').addEventListener('change', () => loadReport($('reportSelect').value));
 $('reportHome').addEventListener('click', () => loadReport($('reportSelect').value));
+initFigureGallery();
 $('outputKind').addEventListener('change', renderOutputFiles);
 $('outputFiles').addEventListener('click', (event) => { const button = event.target.closest('[data-path]'); if (button) previewOutput(button.dataset.path); });
 $('downloadOutput').addEventListener('click', downloadOutput);
@@ -2522,8 +2636,10 @@ $('pipeline').addEventListener('scroll', scheduleConnections);
 window.addEventListener('resize', scheduleConnections);
 new ResizeObserver(scheduleConnections).observe($('pipeline'));
 function startStudio(health) {
+  restoreSettings(health?.run_defaults || {});
   state.executionMode = health?.execution_mode || 'ssh';
   state.areSession = health?.are_session === true;
+  $('evaluationSpaceToolbar').hidden = !state.areSession;
   setRunAccess(state.areSession && health?.run_access?.allowed === true);
   if (state.executionMode === 'local') {
     for (const id of ['host', 'username', 'configHost', 'configUsername']) $(id).closest('label').hidden = true;
@@ -2531,7 +2647,7 @@ function startStudio(health) {
     $('username').value = $('configUsername').value = '';
     if (!$('setup_command').value && health.runtime_setup) $('setup_command').value = health.runtime_setup;
     if ($('esmvaltool_command').value === 'esmvaltool' && health.runtime_command) $('esmvaltool_command').value = health.runtime_command;
-    $('executionHint').textContent = 'Jobs are submitted directly to PBS as the server account. On ARE, include the working directory, runtime and data filesystems in Storage. Runs and Results require an authorized ARE account.';
+    $('executionHint').textContent = 'Jobs are submitted directly to PBS as the ARE account.';
     $('probeButton').textContent = 'Check Gadi environment';
     $('connectionBadge').textContent = state.areSession ? 'ARE · direct PBS' : 'Direct PBS';
   }

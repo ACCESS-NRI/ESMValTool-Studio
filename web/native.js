@@ -48,7 +48,7 @@ function attachNativeInputPicker(form, {target = false, preferredVariable = '', 
       const p = document.createElement('p'); p.textContent = text; p.className = warning ? 'native-warning' : 'hint'; detail.append(p);
     };
     describe(`${facets.dataset} · ${facets.exp} · ${facets.timerange || 'Fixed field'}`);
-    describe(`${facets.mip}.${facets.short_name} · ${facets.grid} · ${entry.file_count} input files`);
+    describe(`${StudioVariables.text(facets)} · ${facets.mip} · ${facets.grid} · ${entry.file_count} input files`);
     if (Object.keys(entry.selection || {}).length) describe(`Prepared subset: ${JSON.stringify(entry.selection)}. Check that it suits this analysis.`, true);
     if (entry.missing_count) describe(`${entry.missing_count} input/grid files are unreadable: ${entry.missing.join(', ')}`, true);
     if (facets.dataset === 'ACCESS-CM3') describe('Control experiments retain their original identity. Check the components available for this run.');
@@ -56,7 +56,7 @@ function attachNativeInputPicker(form, {target = false, preferredVariable = '', 
       const select = find('target'); const previous = select.value || preferredVariable;
       const variables = (state.summary?.graph.variables || []).filter(v => v.short_name === facets.short_name);
       select.replaceChildren(new Option(variables.length ? 'Choose recipe variable…' : 'Add a matching recipe variable first', ''));
-      variables.forEach(v => select.add(new Option(`${v.diagnostic} / ${v.name}`, v.id)));
+      variables.forEach(v => select.add(new Option(`${StudioVariables.text(v)} · ${v.diagnostic} / ${v.name}`, v.id)));
       if (variables.some(v => v.id === previous)) select.value = previous;
       else if (variables.length === 1) select.value = variables[0].id;
     }
@@ -80,10 +80,9 @@ function attachNativeInputPicker(form, {target = false, preferredVariable = '', 
       if (version !== sequence || !form.isConnected || key !== dataConnectionKey(settings()) || !controller.active) return;
       listing = result; inspectedKey = key;
       find('entry').replaceChildren();
-      result.entries.forEach((e, index) => find('entry').add(new Option(`${e.facets.dataset} · ${e.facets.short_name} · ${e.facets.grid} · ${e.facets.version}`, String(index))));
+      result.entries.forEach((e, index) => find('entry').add(new Option(`${e.facets.dataset} · ${StudioVariables.text(e.facets)} · ${e.facets.grid} · ${e.facets.version}`, String(index))));
       find('status').textContent = result.errors.length ? result.errors.join('\n') : `${result.entries.length} prepared inputs. The selected input’s identity and period will be retained.`;
       find('choices').hidden = !result.entries.length;
-      $('storage').value = mergeStorage($('storage').value, result.storage.join('+')); settings(); clearRunReview();
       renderEntry();
     } catch (error) { if (version === sequence && form.isConnected) find('status').textContent = error.message; }
     finally { if (version === sequence && form.isConnected) {busy = false; find('load').disabled = false; notify();} }

@@ -7,6 +7,8 @@ import json
 import os
 import re
 import copy
+import fnmatch
+import fnmatch
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
@@ -242,6 +244,10 @@ def summarize(source: str, metadata_root: Path | None = None) -> dict:
     documentation = documentation if isinstance(documentation, dict) else {}
     metadata_root = metadata_root or available_recipe_root()
     catalogue = _reference_catalogue(metadata_root)
+    from .catalogue import get_catalogue
+    from .recipe_model import build_model
+    model = build_model(recipe, editable=isinstance(recipe, CommentedMap), order=get_catalogue()['order'])
+    messages.extend(item['message'] for item in model['issues'] if item['severity'] == 'error' and item['message'] not in messages)
     return {
         "title": str(documentation.get("title", "Untitled recipe")),
         "description": str(documentation.get("description", "")),
@@ -252,7 +258,7 @@ def summarize(source: str, metadata_root: Path | None = None) -> dict:
             "projects": [{"id": str(key), "name": catalogue.get("projects", {}).get(str(key), str(key))}
                          for key in (documentation.get("projects") or [])] if isinstance(documentation.get("projects"), list) else [],
         },
-        "graph": graph, "messages": messages,
+        "graph": graph, "model": model, "messages": messages,
         "counts": {key: len(graph[key]) for key in graph},
     }
 
@@ -345,14 +351,16 @@ def _library_metadata(path: Path, mtime_ns: int, size: int) -> dict:
 
 
 def list_recipes(root: Path, query: str = "", *, include_gallery: bool = False) -> list[dict]:
-    query = query.casefold().strip()
+    terms = query.casefold().split()
     items = []
     for path in sorted(root.rglob("recipe_*.yml")):
         relative = path.relative_to(root).as_posix()
-        if query not in relative.casefold():
-            continue
         stat = path.stat()
         metadata = _library_metadata(path, stat.st_mtime_ns, stat.st_size)
+        if terms:
+            searchable = " ".join([metadata["title"], relative, *metadata["variables"]]).casefold()
+            if not all(term in searchable for term in terms):
+                continue
         item = {"path": relative, "name": path.name,
                 "group": path.parent.relative_to(root).as_posix(), **metadata}
         if include_gallery:
@@ -394,7 +402,7 @@ def _documentation_pages(docs_root: Path) -> list[tuple[Path, str]]:
     return pages
 
 
-def _figure_from_page(docs_root: Path, page: Path, content: str, recipe_name: str) -> dict | None:
+def _figures_from_page(docs_root: Path, page: Path, content: str, recipe_name: str) -> list[dict]:
     figures = []
     for match in re.finditer(r"(?m)^\.\. (?:figure|image)::\s+(\S+)", content):
         asset = match.group(1)
@@ -420,8 +428,19 @@ def _figure_from_page(docs_root: Path, page: Path, content: str, recipe_name: st
             started = True
             caption_lines.append(stripped)
         caption = " ".join(caption_lines)
-        figures.append({"path": target.relative_to(docs_root).as_posix(), "caption": caption,
-                        "match": recipe_name in (asset + " " + block).lower()})
+        # A caption's figure number is an explicit link for diagnostics named
+        # Figure_1, Figure_3a, etc. Do not use a bare digit from an image filename.
+        number = re.match(r"(?i)^fig(?:ure)?\.?\s+(\d+[a-z]?(?:\.\d+)*)(?=\s|:|\.(?:\s|$)|$)", caption)
+        matched = recipe_name in (asset + " " + block).lower()
+        figures.append({"url": "/api/docs-figure/" + target.relative_to(docs_root).as_posix(),
+                        "caption": caption, "figure_id": number.group(1).lower() if number else None,
+                        "scope": "recipe" if page.stem.lower() == Path(recipe_name).stem or matched else "documentation",
+                        "match": matched})
+    return figures
+
+
+def _figure_from_page(docs_root: Path, page: Path, content: str, recipe_name: str) -> dict | None:
+    figures = _figures_from_page(docs_root, page, content, recipe_name)
     if not figures:
         return None
     examples = {
@@ -429,9 +448,9 @@ def _figure_from_page(docs_root: Path, page: Path, content: str, recipe_name: st
         "recipe_extract_shape.yml": "elbe.png", "recipe_decadal.yml": "decadal_first_example.png",
     }
     preferred = examples.get(recipe_name)
-    figure = next((item for item in figures if Path(item["path"]).name == preferred), None)
+    figure = next((item for item in figures if Path(item["url"]).name == preferred), None)
     figure = figure or next((item for item in figures if item["match"]), figures[0])
-    return {"url": "/api/docs-figure/" + figure["path"], "caption": figure["caption"],
+    return {"url": figure["url"], "caption": figure["caption"],
             "scope": "recipe" if page.stem == Path(recipe_name).stem or preferred else "documentation"}
 
 
@@ -467,7 +486,7 @@ def _recipe_documentation(docs_root: Path | None, relative: str) -> dict:
     name = Path(relative).name.lower()
     info = {"source_path": "esmvaltool/recipes/" + relative,
             "source_url": "https://github.com/ESMValGroup/ESMValTool/blob/main/esmvaltool/recipes/" + "/".join(quote(part, safe="") for part in Path(relative).parts),
-            "docs_url": "", "overview": "", "figure": None}
+            "docs_url": "", "overview": "", "figure": None, "figures": []}
     if docs_root is None:
         return info
     pages = _documentation_pages(docs_root)
@@ -483,6 +502,14 @@ def _recipe_documentation(docs_root: Path | None, relative: str) -> dict:
     info["docs_url"] = "https://docs.esmvaltool.org/en/latest/" + path.relative_to(docs_root).with_suffix(".html").as_posix()
     info["overview"] = _overview_from_page(content, name, exact is not None)
     info["figure"] = _figure_from_page(docs_root, path, content, name)
+    info["figures"] = [{key: value for key, value in figure.items() if key != "match"}
+                       for figure in _figures_from_page(docs_root, path, content, name)]
+    associations = json.loads((Path(__file__).parent / 'data' / 'diagnostic_examples.json').read_text())
+    for figure in info['figures']:
+        association = associations.get(name, {}).get(figure['url'].removeprefix('/api/docs-figure/'))
+        if association:
+            figure['documentation_caption'] = figure['caption']
+            figure.update(association)
     return info
 
 
@@ -491,6 +518,8 @@ def edit_profile(source: str, name: str, step: str, parameters: str | None, remo
     profiles = recipe.get("preprocessors")
     if not isinstance(profiles, dict) or name not in profiles or not isinstance(profiles[name], dict):
         raise ValueError("Preprocessor profile not found")
+    _detach_anchored_containers(recipe, ['preprocessors', name, step])
+    profiles = recipe['preprocessors']
     if remove:
         profiles[name].pop(step, None)
     else:
@@ -571,12 +600,114 @@ def read_node(source: str, kind: str, path: list) -> dict:
     parent, key = _node_parent(recipe, kind, path)
     stream = io.StringIO()
     parser.dump(parent[key], stream)
+    shared = []
+    def visit(value, current, ancestors):
+        if value is parent[key]:
+            shared.append(current)
+        if not isinstance(value, (dict, list)) or id(value) in ancestors:
+            return
+        for part, child in (value.items() if isinstance(value, dict) else enumerate(value)):
+            visit(child, [*current, part], ancestors | {id(value)})
+    visit(recipe, [], set())
     return {"definition": stream.getvalue(), "name": str(key) if kind != "dataset" else "",
-            "settings": plain(parent[key])}
+            "settings": plain(parent[key]), "shared_paths": shared}
+
+
+def _profile_reference_paths(recipe):
+    paths = []
+    def datasets(values, path):
+        for index, value in enumerate(values or []):
+            if isinstance(value, dict) and 'preprocessor' in value:
+                paths.append([*path, index, 'preprocessor'])
+    datasets(recipe.get('datasets'), ['datasets'])
+    for name, diagnostic in (recipe.get('diagnostics') or {}).items():
+        if not isinstance(diagnostic, dict):
+            continue
+        dp = ['diagnostics', name]
+        datasets(diagnostic.get('additional_datasets'), [*dp, 'additional_datasets'])
+        for group, variable in (diagnostic.get('variables') or {}).items():
+            if not isinstance(variable, dict):
+                continue
+            vp = [*dp, 'variables', group]
+            if 'preprocessor' in variable:
+                paths.append([*vp, 'preprocessor'])
+            datasets(variable.get('additional_datasets'), [*vp, 'additional_datasets'])
+    return paths
+
+
+def _value_at(recipe, path):
+    for part in path:
+        recipe = recipe[part]
+    return recipe
+
+
+def _replace_profile_references(recipe, old, new):
+    for path in _profile_reference_paths(recipe):
+        if _value_at(recipe, path) != old:
+            continue
+        _detach_anchored_containers(recipe, path)
+        target = _value_at(recipe, path[:-1])
+        if new is None and not any('preprocessor' in merged for merged in getattr(target, 'merge', [])):
+            del target['preprocessor']
+        else:
+            target['preprocessor'] = new or 'default'
+
+
+def _rewrite_task_references(recipe, before_tasks, replacements, renamed_diagnostic=None):
+    """Update explicit task references; refuse ambiguous wildcard rewrites."""
+    from .recipe_model import task_ids
+    after_tasks = task_ids(recipe)
+    for diagnostic_name, diagnostic in (recipe.get('diagnostics') or {}).items():
+        if not isinstance(diagnostic, dict):
+            continue
+        old_diagnostic = (renamed_diagnostic[0] if renamed_diagnostic and diagnostic_name == renamed_diagnostic[1]
+                          else diagnostic_name)
+        containers = [(['diagnostics', diagnostic_name], diagnostic)]
+        containers += [(['diagnostics', diagnostic_name, 'scripts', name], settings)
+                       for name, settings in (diagnostic.get('scripts') or {}).items()]
+        for path, settings in containers:
+            if not isinstance(settings, dict) or not isinstance(settings.get('ancestors'), list):
+                continue
+            updated = []
+            for ancestor in settings['ancestors']:
+                if not isinstance(ancestor, str):
+                    updated.append(ancestor)
+                    continue
+                if len(path) == 2 and renamed_diagnostic and ancestor == renamed_diagnostic[0]:
+                    updated.append(renamed_diagnostic[1])
+                    continue
+                if len(path) == 2 and ancestor in replacements:
+                    if replacements[ancestor] is not None:
+                        updated.append(replacements[ancestor])
+                    continue
+                absolute = ancestor if '/' in ancestor else f'{old_diagnostic}/{ancestor}'
+                if any(c in ancestor for c in '*?['):
+                    candidate = ancestor
+                    if renamed_diagnostic and ancestor.startswith(renamed_diagnostic[0] + '/'):
+                        candidate = renamed_diagnostic[1] + ancestor[len(renamed_diagnostic[0]):]
+                    normalized = candidate if '/' in candidate else f'{diagnostic_name}/{candidate}'
+                    expected = {replacements.get(task, task) for task in fnmatch.filter(sorted(before_tasks), absolute)} - {None}
+                    actual = set(fnmatch.filter(sorted(after_tasks), normalized))
+                    if expected != actual:
+                        raise ValueError(f"Ancestor pattern {ancestor!r} would change meaning. Replace it with explicit task names before this edit.")
+                    if actual or not fnmatch.filter(sorted(before_tasks), absolute):
+                        updated.append(candidate)
+                    continue
+                target = replacements.get(absolute, absolute)
+                if target is None:
+                    continue
+                if '/' not in ancestor and target.startswith(str(diagnostic_name) + '/'):
+                    target = target.split('/', 1)[1]
+                updated.append(target)
+            if updated != settings['ancestors']:
+                _detach_anchored_containers(recipe, [*path, 'ancestors'])
+                _value_at(recipe, path)['ancestors'] = updated
 
 
 def delete_node(source: str, kind: str, path: list, all_occurrences: bool = False) -> str:
     parser, recipe = _editable(source)
+    from .recipe_model import task_ids
+    before_tasks = task_ids(recipe)
     _node_parent(recipe, kind, path)
     paths = [path]
     if all_occurrences:
@@ -592,45 +723,13 @@ def delete_node(source: str, kind: str, path: list, all_occurrences: bool = Fals
         parent, key = _node_parent(recipe, kind, target)
         del parent[key]
 
-    for diagnostic_name, diagnostic in (recipe.get("diagnostics") or {}).items():
-        if not isinstance(diagnostic, dict):
-            continue
-        if kind == "profile":
-            variables = diagnostic.get("variables") or {}
-            if isinstance(variables, dict):
-                for name, variable in variables.items():
-                    if isinstance(variable, dict) and variable.get("preprocessor") == path[-1]:
-                        variable_path = ["diagnostics", diagnostic_name, "variables", name, "preprocessor"]
-                        _detach_anchored_containers(recipe, variable_path)
-                        target = recipe["diagnostics"][diagnostic_name]["variables"][name]
-                        if any("preprocessor" in merged for merged in getattr(target, "merge", [])):
-                            # An explicit override prevents a YAML merge from restoring the deleted profile.
-                            target["preprocessor"] = "default"
-                        else:
-                            del target["preprocessor"]
-        if kind in {"diagnostic", "script"}:
-            # Explicit ancestor references to deleted tasks must not dangle.
-            reference = path[1] if kind == "diagnostic" else f"{path[1]}/{path[3]}"
-            containers = [["diagnostics", diagnostic_name]]
-            scripts = diagnostic.get("scripts") or {}
-            if isinstance(scripts, dict):
-                containers.extend(["diagnostics", diagnostic_name, "scripts", name] for name in scripts)
-            for container_path in containers:
-                current = recipe
-                for part in container_path:
-                    current = current[part]
-                if not isinstance(current, dict) or not isinstance(current.get("ancestors"), list):
-                    continue
-                ancestors = current["ancestors"]
-                kept = [ancestor for ancestor in ancestors if not (
-                    isinstance(ancestor, str) and (ancestor == reference
-                    or kind == "diagnostic" and ancestor.startswith(reference + "/")))]
-                if kept != ancestors:
-                    _detach_anchored_containers(recipe, [*container_path, "ancestors"])
-                    current = recipe
-                    for part in container_path:
-                        current = current[part]
-                    current["ancestors"] = kept
+    if kind == 'profile':
+        _replace_profile_references(recipe, path[-1], None)
+    if kind in {'diagnostic', 'script', 'variable'}:
+        replacements = {task: None for task in before_tasks - task_ids(recipe)}
+        if kind == 'diagnostic':
+            replacements[path[1]] = None
+        _rewrite_task_references(recipe, before_tasks, replacements)
     return _dump_edit(parser, recipe, source)
 
 
@@ -647,6 +746,8 @@ def _detach_anchored_containers(recipe: dict, path: list) -> None:
 
 def edit_node(source: str, kind: str, path: list, definition: str, name: str | None = None) -> tuple[str, list]:
     parser, recipe = _editable(source)
+    from .recipe_model import task_ids
+    before_tasks = task_ids(recipe)
     parent, key = _node_parent(recipe, kind, path)
     try:
         replacement = parser.load(definition)
@@ -654,9 +755,8 @@ def edit_node(source: str, kind: str, path: list, definition: str, name: str | N
         raise ValueError(f"Invalid definition YAML: {exc}") from exc
     if not isinstance(replacement, dict):
         raise ValueError("The definition must be a YAML mapping")
-    if kind == "dataset":
-        _detach_anchored_containers(recipe, path)
-        parent, key = _node_parent(recipe, kind, path)
+    _detach_anchored_containers(recipe, path)
+    parent, key = _node_parent(recipe, kind, path)
     new_key = key
     if kind != "dataset" and name is not None and name != key:
         if not name.strip() or name != name.strip() or any(ch in name for ch in "\r\n"):
@@ -669,22 +769,18 @@ def edit_node(source: str, kind: str, path: list, definition: str, name: str | N
     if new_key == key:
         parent[key] = replacement
     else:
+        if kind == 'variable' and 'short_name' not in replacement:
+            # Renaming the YAML group must not change its implicit climate variable.
+            replacement['short_name'] = str(key)
         parent.insert(list(parent).index(key), new_key, replacement)
         del parent[key]
-        if kind == "profile":
-            for diagnostic in (recipe.get("diagnostics") or {}).values():
-                if isinstance(diagnostic, dict):
-                    for variable in (diagnostic.get("variables") or {}).values():
-                        if isinstance(variable, dict) and variable.get("preprocessor") == key:
-                            variable["preprocessor"] = new_key
-        if kind == "diagnostic":
-            for diagnostic in (recipe.get("diagnostics") or {}).values():
-                if isinstance(diagnostic, dict) and isinstance(diagnostic.get("ancestors"), list):
-                    diagnostic["ancestors"] = [
-                        new_key + ancestor[len(key):] if isinstance(ancestor, str)
-                        and (ancestor == key or ancestor.startswith(key + "/")) else ancestor
-                        for ancestor in diagnostic["ancestors"]
-                    ]
+        if kind == 'profile':
+            _replace_profile_references(recipe, key, new_key)
+        if kind in {'diagnostic', 'variable', 'script'}:
+            replacements = ({task: str(new_key) + task[len(key):] for task in before_tasks if task.startswith(str(key) + '/')}
+                            if kind == 'diagnostic' else {f'{path[1]}/{key}': f'{path[1]}/{new_key}'})
+            _rewrite_task_references(recipe, before_tasks, replacements,
+                                     (key, new_key) if kind == 'diagnostic' else None)
     updated_path = [*path[:-1], new_key]
     return _dump_edit(parser, recipe, source), updated_path
 
@@ -701,6 +797,15 @@ def edit_node_fields(source: str, kind: str, path: list, fields: dict[str, str],
     for field, raw in fields.items():
         if not field or any(ch in field for ch in "\r\n"):
             raise ValueError("Enter a valid setting name")
+        if kind == 'script' and field == 'ancestors':
+            try:
+                value = parser.load(raw)
+            except Exception as exc:
+                raise ValueError(f'Invalid input tasks: {exc}') from exc
+            if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+                raise ValueError('Input tasks must be a list of task names or patterns')
+            replacement[field] = value
+            continue
         if field in replacement and isinstance(replacement[field], (dict, list)):
             raise ValueError(f"Edit nested setting '{field}' in the YAML definition")
         if isinstance(replacement.get(field), str):
@@ -938,8 +1043,13 @@ def set_variable_profile(source: str, diagnostic: str, variable: str, profile: s
         raise ValueError("Variable not found")
     if not isinstance(variables[variable], dict):
         raise ValueError("Variable definition must be a mapping")
+    _detach_anchored_containers(recipe, ['diagnostics', diagnostic, 'variables', variable, 'preprocessor'])
+    variables = recipe['diagnostics'][diagnostic]['variables']
     if profile == "default":
-        variables[variable].pop("preprocessor", None)
+        if any('preprocessor' in merged for merged in getattr(variables[variable], 'merge', [])):
+            variables[variable]['preprocessor'] = 'default'
+        else:
+            variables[variable].pop("preprocessor", None)
     else:
         variables[variable]["preprocessor"] = profile
     return _dump_edit(parser, recipe, source)
@@ -950,6 +1060,8 @@ def set_profile_order(source: str, name: str, custom_order: bool) -> str:
     profiles = recipe.get("preprocessors") or {}
     if name not in profiles or not isinstance(profiles[name], dict):
         raise ValueError("Preprocessor profile not found")
+    _detach_anchored_containers(recipe, ['preprocessors', name, 'custom_order'])
+    profiles = recipe['preprocessors']
     if custom_order:
         profiles[name]["custom_order"] = True
     else:
@@ -965,6 +1077,8 @@ def move_profile_step(source: str, name: str, step: str, direction: int) -> str:
     profile = profiles.get(name)
     if not isinstance(profile, CommentedMap) or not profile.get("custom_order"):
         raise ValueError("Enable custom order before moving steps")
+    _detach_anchored_containers(recipe, ['preprocessors', name, step])
+    profile = recipe['preprocessors'][name]
     steps = [key for key in profile if key != "custom_order"]
     if step not in steps:
         raise ValueError("Step not found")

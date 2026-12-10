@@ -149,12 +149,15 @@ diagnostics:
         self.assertIn("gdata/ab12", script)
 
     def test_submit_rechecks_native_input_before_any_upload_or_qsub(self):
-        s = remote.RemoteSettings(project="ab12", work_dir="/scratch/ab12/jobs")
-        with tempfile.TemporaryDirectory() as tmp, patch.object(native, "inventory", return_value=listing()) as inspect, patch.object(remote, "execute") as execute:
-            with self.assertRaisesRegex(ValueError, "Native input check failed"):
-                remote.submit(s, recipe({**entry()["facets"], "version": "wrong"}), Path(tmp))
-            execute.assert_not_called(); inspect.assert_called_once()
-        with tempfile.TemporaryDirectory() as tmp, patch.object(native, "inventory", return_value=listing()), patch.object(remote, "execute") as execute:
+        s = remote.RemoteSettings(project="ab12", config_dir="/config", work_dir="/scratch/ab12/jobs")
+        host = {"pbs": True, "staging": True, "groups": {"ab12", "ol01"}, "executable": ""}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(remote, "submission_host", return_value=host), \
+                patch.object(api.configuration, "load_remote_files", return_value=[{"name": "config.yml", "content": "{}"}]), \
+                patch.object(native, "manifest_review") as inspect, patch.object(remote, "execute") as execute:
+            inspect.return_value = ([{"level": "error", "label": "Native input", "detail": "0 matching manifest entries"}], set(), set())
+            with self.assertRaisesRegex(ValueError, "0 matching"):
+                remote.submit(s, recipe(), Path(tmp))
+            inspect.return_value = ([], {"gdata/ol01"}, set())
             with self.assertRaisesRegex(ValueError, "storage"):
                 remote.submit(s, recipe(), Path(tmp))
             execute.assert_not_called()
@@ -200,17 +203,30 @@ class NativeApiTests(unittest.TestCase):
         self.assertEqual(caught.exception.status_code, 400)
         self.assertIn("manifest changed", caught.exception.detail)
 
-    def test_native_preflight_reports_missing_adapter_and_adds_file_storage(self):
-        s = remote.RemoteSettings(project="ab12", work_dir="/scratch/ab12/jobs", config_dir="/scratch/ab12/config")
-        found = {"pbs": "yes", "esmvaltool_path": "/software/bin/esmvaltool", "config_mode": "directory"}
-        with patch.object(remote, "probe", return_value=found), patch.object(remote, "inspect_scripts", return_value={"scripts": {}, "versions": {}}), patch.object(api.configuration, "load_remote_files", return_value=[{"name": "config.yml", "content": "projects: {}"}]):
-            with patch.object(native, "inventory", side_effect=ValueError("MOPPy unavailable")):
-                result = api.preflight(api.RunInput(yaml=recipe(), settings=s))
-                self.assertFalse(result["ready"])
-            with patch.object(native, "inventory", return_value=listing()):
-                result = api.preflight(api.RunInput(yaml=recipe(), settings=s))
-                self.assertTrue(result["ready"])
-                self.assertIn("gdata/ol01", result["settings"]["storage"])
+    def test_native_preflight_adds_matched_storage_without_scanning_data_files(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"ESMVAL_GUI_EXECUTION": "local"}):
+            root = Path(tmp)
+            manifest = root / "manifest.json"
+            row = {"facets": entry()["facets"], "files": ["/g/data/ol01/invisible/raw.nc"], "grid_file": "/g/data/vk83/invisible/grid.nc"}
+            other = {**row, "facets": entry(short_name="other")["facets"], "files": ["/g/data/unrelated/file.nc"]}
+            manifest.write_text(json.dumps({"schema_version": 1, "entries": [row, other]}))
+            config = {"projects": {"native_om3": {"data": {"moppy": {"type": native.SOURCE_TYPE, "manifest": str(manifest)}}}}}
+            (root / "config.yml").write_text(json.dumps(config))
+            settings = remote.RemoteSettings(project="ab12", work_dir=tmp, config_dir=tmp)
+            work_mount = remote.path_mount(tmp)
+            groups = {"ab12", "ol01", "vk83", work_mount.partition("/")[2]}
+            host = {"pbs": True, "staging": True, "groups": groups, "executable": ""}
+            with patch.object(remote, "submission_host", return_value=host), patch.object(native, "inventory", side_effect=AssertionError("expensive scan")):
+                result = api.preflight(api.RunInput(yaml=recipe(), settings=settings))
+                self.assertTrue(result["ready"], result["checks"])
+                expected = {"gdata/ol01", "gdata/vk83", work_mount} - {""}
+                self.assertEqual(set(result["settings"]["storage"].split("+")), expected)
+                mismatch = api.preflight(api.RunInput(yaml=recipe({**entry()["facets"], "version": "wrong"}), settings=settings))
+                self.assertFalse(mismatch["ready"])
+                manifest.unlink()
+                result = api.preflight(api.RunInput(yaml=recipe(), settings=settings))
+                self.assertTrue(result["ready"], result["checks"])
+                self.assertTrue(any(c["label"] == "Native storage" and c["level"] == "warning" for c in result["checks"]))
 
 
 if __name__ == "__main__":

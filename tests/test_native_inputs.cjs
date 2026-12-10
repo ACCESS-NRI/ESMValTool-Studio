@@ -23,6 +23,7 @@ function setup() {
     FormData:class {constructor(form){this.form=form;} entries(){return Object.entries(this.form.data);}},
     settings:()=>({...values}), post:async()=>listing, state:{summary:{graph:{variables:[{id:'d/temp',diagnostic:'d',name:'temp',short_name:'thetao'}]}}},
     $:id=>elements[id], mergeStorage:(...v)=>v.filter(Boolean).join('+'), clearRunReview(){}});
+  vm.runInContext(fs.readFileSync(require('node:path').join(__dirname, '../web/variables.js'), 'utf8'), context);
   vm.runInContext(code,context);
   const controller=context.attachNativeInputPicker(form,{target:true,onChange:e=>changes.push(e)});
   return {context,controller,form,panel,values,facets,listing,changes,mode:form.elements['.dataset-source']};

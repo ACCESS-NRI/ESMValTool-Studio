@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ESMValTool Studio</title>
   <script>try { if (localStorage.getItem('esmval-studio-theme') === 'dark') document.documentElement.dataset.theme = 'dark'; } catch (_) {}</script>
-  <link rel="stylesheet" href="style.css?v=studio-recipe-results-1">
+  <link rel="stylesheet" href="style.css?v=studio-recipe-titles-1">
 </head>
 <body>
   <div class="shell global-view-active gallery-view-active">
@@ -16,8 +16,6 @@
         <button id="themeToggle" class="button ghost theme-toggle" type="button" aria-label="Switch to night mode" aria-pressed="false"><span aria-hidden="true">☾</span><span class="theme-label">Night</span></button>
         <button id="newRecipeButton" class="button subtle" type="button">+ New recipe</button>
         <div class="open-recipe-control"><button id="openFile" class="button ghost" type="button">Open YAML</button><details id="openRecipeMenu"><summary aria-label="More ways to open YAML">▾</summary><div class="open-recipe-options"><button id="openRemoteRecipe" type="button">From Gadi…</button></div></details></div>
-        <button id="saveFile" class="button primary" type="button" title="Save recipe (Ctrl/Cmd+S)">Save recipe to file</button>
-        <button id="runButton" class="button primary">Submit to Gadi <span>↗</span></button>
       </div>
     </header>
     <nav class="studio-nav" aria-label="Studio navigation">
@@ -36,13 +34,13 @@
     <div id="recipeWorkspace" class="workspace">
       <aside id="librarySidebar" class="library panel">
         <div class="panel-heading"><div><div class="eyebrow">EXPLORE</div><h2>Recipe library</h2></div><span id="recipeCount" class="count">0</span></div>
-        <label class="search"><span>⌕</span><input id="recipeSearch" placeholder="Search recipes" autocomplete="off"></label>
+        <label class="search"><span aria-hidden="true">⌕</span><input id="recipeSearch" type="search" aria-label="Search recipes by title, path or variable" placeholder="Title, path or variable" autocomplete="off"></label>
         <label class="library-filter">Realm<select id="realmFilter" aria-label="Filter recipes by realm"><option value="">All realms</option></select></label>
-        <details id="libraryDataFilters" class="library-data-filters"><summary>Data filters <span id="filterActiveCount"></span></summary>
+        <details id="libraryDataFilters" class="library-data-filters" open><summary>Data filters <span id="filterActiveCount"></span></summary>
           <div class="library-filters-body">
             <details class="library-facet" open><summary>Data project</summary><input id="projectFilterSearch" type="search" aria-label="Find data project" placeholder="Find CMIP or observations" autocomplete="off"><div id="projectFilterOptions" class="facet-options"></div></details>
             <details class="library-facet"><summary>Dataset</summary><input id="datasetFilterSearch" type="search" aria-label="Find dataset" placeholder="Find a dataset" autocomplete="off"><div id="datasetFilterOptions" class="facet-options"></div></details>
-            <details class="library-facet"><summary>Variable</summary><input id="variableFilterSearch" type="search" aria-label="Find variable" placeholder="Find a variable" autocomplete="off"><div id="variableFilterOptions" class="facet-options"></div></details>
+            <details class="library-facet"><summary>Variable</summary><input id="variableFilterSearch" type="search" aria-label="Find variable" placeholder="Name or code, e.g. temperature" autocomplete="off"><div id="variableFilterOptions" class="facet-options"></div></details>
           </div>
         </details>
         <div id="activeLibraryFilters" class="active-library-filters" hidden></div>
@@ -59,6 +57,7 @@
 
       <main id="recipeGallery" class="recipe-gallery panel" aria-labelledby="galleryTitle" aria-busy="true">
         <div class="gallery-heading"><div><div class="eyebrow">ESMVALTOOL COLLECTION</div><h1 id="galleryTitle" tabindex="-1">Explore recipes</h1><p>Find an analysis. Open a recipe. Make it your own.</p></div><button id="resumeRecipe" class="button subtle" type="button" hidden>Continue editing →</button></div>
+        <p><button id="openDemoRecipe" class="button subtle" type="button">Open ACCESS-NRI demo</button> <span class="hint">One month of CMIP6 temperature, ready for a short Gadi run.</span></p>
         <p id="gallerySummary" class="gallery-summary" role="status"></p>
         <div class="gallery-collections" role="group" aria-label="Recipe collection"><button class="button subtle small-button" data-collection="all" aria-pressed="true" type="button">All recipes</button><button class="button ghost small-button" data-collection="starters" aria-pressed="false" type="button">Start here</button><button class="button ghost small-button" data-collection="recent" aria-pressed="false" type="button">Recently used</button><button class="button ghost small-button" data-collection="favourites" aria-pressed="false" type="button">Favourites</button></div>
         <div id="recipeCards" class="recipe-cards">
@@ -69,16 +68,27 @@
       <main id="recipeEditor" class="main panel" hidden>
         <div class="document-bar">
           <div class="document-head"><button id="recipeGalleryBack" class="gallery-back" data-view="gallery" type="button">← Recipe gallery</button><button id="evaluationRecipeBack" class="gallery-back" type="button" hidden>← Back to evaluation block</button><div class="eyebrow">WORKSPACE / RECIPE</div><h1 id="recipeTitle" tabindex="-1">Select a recipe</h1><span id="recipePath" class="recipe-path"></span><p id="recipeDescription">Load a recipe from the library or open a local YAML file.</p></div>
-          <div class="document-controls"><button id="toggleLibrary" class="button ghost small-button" type="button" aria-expanded="true">Hide library</button><button id="undoRecipe" class="button ghost small-button" type="button" disabled>Undo</button><button id="redoRecipe" class="button ghost small-button" type="button" disabled>Redo</button><span id="documentName" class="filename">No file</span><span id="dirtyMark" class="dirty" hidden>Unsaved</span><button id="saveRecipeAs" class="button ghost small-button" type="button" title="Save a copy (Ctrl/Cmd+Shift+S)">Save as…</button><button id="editYamlButton" class="button subtle small-button" type="button">Edit YAML</button></div>
+          <div class="document-tools">
+            <div id="recipeActions" class="recipe-actions" role="group" aria-label="Recipe actions">
+              <button id="saveFile" class="button subtle" type="button" title="Save recipe (Ctrl/Cmd+S)">Save recipe to file</button>
+              <button id="saveRecipeAs" class="button ghost" type="button" title="Save a copy (Ctrl/Cmd+Shift+S)">Save as…</button>
+              <button id="exportNotebook" class="button subtle" type="button" title="Download an ESMValCore Jupyter notebook with datasets, preprocessing code, and full diagnostic source">Export notebook</button>
+              <button id="runButton" class="button primary" type="button">Submit to Gadi <span aria-hidden="true">↗</span></button>
+            </div>
+            <div class="document-controls"><button id="toggleLibrary" class="button ghost small-button" type="button" aria-expanded="true">Hide library</button><button id="undoRecipe" class="button ghost small-button" type="button" disabled>Undo</button><button id="redoRecipe" class="button ghost small-button" type="button" disabled>Redo</button><span id="documentName" class="filename">No file</span><span id="dirtyMark" class="dirty" hidden>Unsaved</span><button id="editYamlButton" class="button subtle small-button" type="button">Edit YAML</button></div>
+          </div>
         </div>
         <div id="evaluationRecipeContext" class="evaluation-recipe-context" hidden>
           <p id="evaluationRecipeVersionNote" class="hint" role="status"></p><button id="evaluationCurrentRecipe" class="button ghost small-button" type="button" hidden>Open current block recipe</button>
         </div>
         <div id="pendingEdits" class="pending-edits" role="status" hidden></div>
-        <div class="tabs"><button class="tab" data-tab="results" type="button" hidden>Results</button><button class="tab active" data-tab="pipeline">Pipeline</button><button class="tab" data-tab="builder">Preprocessor builder</button><button class="tab" data-tab="yaml">YAML editor</button><button class="tab" data-tab="changes" type="button">Changes</button><button class="tab" data-tab="config">Configuration</button><button class="tab" data-tab="runs" type="button" hidden>Run history</button><button class="tab" data-tab="logs" type="button" hidden>Logs</button><span class="tab-spacer"></span><span id="validationStatus" class="validation-status">Ready</span></div>
-        <section id="pipelineTab" class="tab-content active">
-          <div id="recipeGuide" class="recipe-guide" hidden></div>
+        <div class="tabs"><button class="tab active" data-tab="about" type="button">About this recipe</button><button class="tab" data-tab="results" type="button" hidden>Results</button><button class="tab" data-tab="diagnostics" type="button">Diagnostics</button><button class="tab" data-tab="pipeline">Overview graph</button><button class="tab" data-tab="builder">Preprocessor builder</button><button class="tab" data-tab="yaml">YAML editor</button><button class="tab" data-tab="changes" type="button">Changes</button><button class="tab" data-tab="config">Configuration</button><button class="tab" data-tab="runs" type="button" hidden>Run history</button><button class="tab" data-tab="logs" type="button" hidden>Logs</button><span class="tab-spacer"></span><span id="validationStatus" class="validation-status">Ready</span></div>
+        <section id="aboutTab" class="tab-content active" aria-label="About this recipe">
           <div id="recipeStory" class="recipe-story" hidden></div>
+        </section>
+        <section id="diagnosticsTab" class="tab-content diagnostic-workspace" aria-label="Diagnostic workspace"><div id="diagnosticWorkspace"><p class="empty-state">Open a recipe to explore its diagnostics.</p></div></section>
+        <section id="pipelineTab" class="tab-content">
+          <div id="recipeGuide" class="recipe-guide" hidden></div>
           <div class="overview" id="overview"></div>
           <div class="pipeline-header"><div><div class="eyebrow">RECIPE STRUCTURE</div><h2>Data to diagnostics</h2><p class="pipeline-tip">Select a card to trace its connections.</p></div><button id="validateButton" class="button subtle">Check structure</button></div>
           <div class="pipeline-tools"><label><input id="connectedOnly" type="checkbox"> Show connected only</label><button id="resetLayout" class="button ghost small-button" type="button">Reset layout</button><span id="layoutStatus" role="status">Drag a card’s handle to arrange it. Layout does not change processing order.</span></div>
@@ -114,30 +124,79 @@
     <div id="recipeLoading" class="recipe-loading" hidden><div class="studio-loader" role="status"><div class="studio-loader-mark"><span class="studio-loader-ring" aria-hidden="true"></span><img src="esmvaltool-logo.png" alt="ESMValTool"></div><strong>Opening recipe…</strong><p>Loading the recipe and building its workspace.</p></div></div>
     <main id="studioGlobalView" class="studio-global panel" hidden>
         <section id="evaluationsTab" class="tab-content evaluations-tab">
-          <div class="runs-header"><div><div class="eyebrow">REUSABLE EVALUATIONS</div><h2>Evaluation blocks</h2><p class="hint">Build a recipe collection, add an input dataset, and track the results together.</p></div><div class="evaluation-actions"><button id="evaluationRelease" class="button subtle" type="button">Release test</button><button id="evaluationNew" class="button primary" type="button">+ New block</button></div></div>
-          <p id="evaluationStatus" class="hint" role="status"></p>
-          <div class="evaluation-layout">
-            <aside class="evaluation-sidebar"><h3>Saved blocks</h3><div id="evaluationBlocks"></div><p class="hint">Saved for your Studio account across sessions.</p></aside>
-            <div class="evaluation-content">
-              <div class="evaluation-tabs"><button id="evaluationGalleryTab" class="button subtle" type="button" aria-pressed="false">Recipes</button><button id="evaluationDefinitionTab" class="button subtle" type="button" aria-pressed="true">Definition</button><button id="evaluationRunsTab" class="button ghost" type="button" aria-pressed="false">Runs &amp; results</button></div>
-              <section id="evaluationGalleryPanel" hidden><div class="evaluation-actions"><input id="evaluationGallerySearch" type="search" aria-label="Search recipes in this block" placeholder="Search this block"><button id="evaluationEditSelection" class="button subtle small-button" type="button">Edit selection</button></div><p id="evaluationGallerySummary" class="hint" role="status"></p><div id="evaluationRecipeGallery" class="recipe-cards evaluation-recipe-gallery"></div></section>
-              <form id="evaluationForm">
-                <div class="form-grid">
-                  <label>Block name<input id="evaluationName" required maxlength="120" placeholder="e.g. Ocean evaluation"></label>
-                  <label>Release / version label <span class="optional">optional</span><input id="evaluationReleaseLabel" maxlength="120" placeholder="e.g. ESMValTool 2.15"></label>
-                  <label class="wide">Description<textarea id="evaluationDescription" rows="2" maxlength="2000" placeholder="What this evaluation checks"></textarea></label>
-                </div>
-                <section class="evaluation-section"><h3>1. Choose recipes</h3><p class="hint">Release tests use every path in the currently loaded library. Choose the matching runtime when reviewing a run.</p><div class="evaluation-actions"><input id="evaluationRecipeSearch" type="search" aria-label="Find recipes for this block" placeholder="Search titles or paths"><button id="evaluationSelectMatching" class="button subtle small-button" type="button">Select matching</button><button id="evaluationClearRecipes" class="button ghost small-button" type="button">Clear selection</button></div><label class="evaluation-checkbox"><input id="evaluationIncludeCopies" type="checkbox"> Show copied library paths</label><p id="evaluationSelectionCount" class="hint" role="status"></p><div id="evaluationRecipeChoices" class="recipe-cards evaluation-recipe-gallery evaluation-recipe-choices"></div></section>
-                <section class="evaluation-section"><h3>2. Add a dataset <span class="optional">optional</span></h3><label class="evaluation-checkbox"><input id="evaluationAddDataset" type="checkbox"> Add this dataset alongside existing inputs in every recipe</label><div id="evaluationDatasetFields" hidden><label>Dataset facets (YAML)<textarea id="evaluationDataset" rows="7" spellcheck="false" placeholder="project: CMIP6&#10;dataset: ACCESS-ESM1-5&#10;exp: historical&#10;ensemble: r1i1p1f1&#10;grid: gn&#10;start_year: 1980&#10;end_year: 2014"></textarea></label><p class="hint">Provide dataset and project, plus the facets needed for your data. Existing model and reference datasets are retained. Library files are never edited.</p></div><div class="evaluation-actions"><select id="evaluationPreviewRecipe" aria-label="Recipe to preview"></select><button id="evaluationPreview" class="button subtle small-button" type="button">Preview recipe YAML</button></div><details id="evaluationPreviewDetails" hidden><summary>Prepared recipe</summary><pre id="evaluationPreviewYaml"></pre></details></section>
-                <section class="evaluation-section"><h3>3. Choose where outputs go</h3><div class="form-grid"><label>Visibility<select id="evaluationVisibility"><option value="private">Private — owner only</option><option value="shared">Shared — Unix group can read</option></select></label><label id="evaluationGroupLabel" hidden>Unix group<input id="evaluationGroup" placeholder="e.g. xp65" maxlength="64"></label><label class="wide">Destination directory on Gadi<input id="evaluationOutputDir" required placeholder="/scratch/PROJECT/USER/evaluations"></label></div><p id="evaluationOutputHint" class="hint"></p><p class="hint">Each recipe gets its own run directory with logs, recipe YAML, and output/. Include this filesystem in ARE Storage.</p></section>
-                <div class="evaluation-actions"><button id="evaluationSave" class="button primary" type="submit">Save block</button><button id="evaluationRun" class="button subtle" type="button">Save &amp; review run…</button><button id="evaluationDuplicate" class="button ghost" type="button">Duplicate block</button></div><p id="evaluationRunAccess" class="hint"></p>
-              </form>
-              <section id="evaluationHistoryPanel" hidden>
-                <div class="evaluation-actions"><label>Evaluation run<select id="evaluationHistory"></select></label><button id="evaluationReloadHistory" class="button subtle small-button" type="button">Reload history</button><button id="evaluationRunAgain" class="button primary" type="button">New run…</button></div>
-                <div id="evaluationRunDetails" hidden><p id="evaluationRunContext" class="hint"></p><div id="evaluationRunCounts" class="evaluation-counts"></div><div class="evaluation-actions"><button id="evaluationCheckRemaining" class="button subtle small-button" type="button">Check remaining recipes</button><button id="evaluationQueueReady" class="button primary" type="button">Queue ready recipes</button><button id="evaluationStopQueue" class="button subtle small-button" type="button" hidden>Stop further submissions</button><button id="evaluationRefreshAll" class="button subtle small-button" type="button">Refresh all statuses</button><button id="evaluationExport" class="button ghost small-button" type="button">Export report JSON</button></div><p id="evaluationProgress" class="hint" role="status"></p><div class="evaluation-actions"><label>Show<select id="evaluationResultFilter"><option value="">All results</option><option value="passed">Passed</option><option value="failed">Failed</option><option value="blocked">Blocked before submission</option><option value="active">Active PBS jobs</option><option value="ready">Ready to queue</option><option value="not_run">Not checked</option><option value="unknown">Unknown status</option><option value="submission_unknown">Submission uncertain</option><option value="cancelled">Cancelled</option></select></label></div><div class="evaluation-actions evaluation-result-views" role="group" aria-label="Results display"><button id="evaluationResultsGallery" class="button subtle small-button" type="button" aria-pressed="true">Gallery</button><button id="evaluationResultsTable" class="button ghost small-button" type="button" aria-pressed="false">Table</button></div><div id="evaluationRunGallery" class="recipe-cards evaluation-recipe-gallery"></div><div id="evaluationResultTable" class="monitor-table-wrap" hidden><table class="monitor-table evaluation-results"><thead><tr><th>Recipe</th><th>Result</th><th>Details</th><th>Open</th></tr></thead><tbody id="evaluationResultRows"></tbody></table></div><div class="monitor-pagination"><button id="evaluationResultsPrevious" class="button subtle small-button" type="button">Previous</button><span id="evaluationResultsPage"></span><button id="evaluationResultsNext" class="button subtle small-button" type="button">Next</button></div><p class="hint">Passed means ESMValTool exited with code 0; it does not establish scientific correctness. Statuses are saved PBS observations. Shared files can be read by the selected group on Gadi; Studio run history remains account-specific.</p></div>
-              </section>
+          <div class="runs-header"><div><div class="eyebrow">REUSABLE EVALUATIONS</div><h2>Evaluation blocks</h2><p class="hint">Browse personal and shared evaluation blocks, recipes, and results.</p></div><div id="evaluationPersonalActions" class="evaluation-actions"><button id="evaluationRelease" class="button subtle" type="button">Release test</button><button id="evaluationNew" class="button primary" type="button">+ New block</button></div></div>
+          <div id="evaluationSpaceToolbar" class="shared-space-controls evaluation-space-toolbar" hidden><label>Space<select id="evaluationSpaceSelect"><option value="personal">Personal space</option><option value="shared">Load a shared space…</option></select></label><button id="refreshShared" class="button subtle" type="button" hidden>Refresh shared results</button></div>
+          <div id="evaluationPersonalPanel">
+            <p id="evaluationStatus" class="hint" role="status"></p>
+            <div class="evaluation-layout">
+              <aside class="evaluation-sidebar"><h3>Saved blocks</h3><div id="evaluationBlocks"></div><p class="hint">Saved for your Studio account across sessions.</p></aside>
+              <div class="evaluation-content">
+                <div class="evaluation-tabs"><button id="evaluationGalleryTab" class="button subtle" type="button" aria-pressed="false">Recipes</button><button id="evaluationDefinitionTab" class="button subtle" type="button" aria-pressed="true">Definition</button><button id="evaluationRunsTab" class="button ghost" type="button" aria-pressed="false">Runs &amp; results</button><button id="evaluationRemoveBlock" class="button danger small-button" type="button" hidden>Remove block</button></div>
+                <section id="evaluationGalleryPanel" hidden><div class="evaluation-actions"><input id="evaluationGallerySearch" type="search" aria-label="Search recipes in this block" placeholder="Search this block"><button id="evaluationEditSelection" class="button subtle small-button" type="button">Edit selection</button></div><p id="evaluationGallerySummary" class="hint" role="status"></p><div id="evaluationRecipeGallery" class="recipe-cards evaluation-recipe-gallery"></div></section>
+                <form id="evaluationForm">
+                  <div class="form-grid">
+                    <label>Block name<input id="evaluationName" required maxlength="120" placeholder="e.g. Ocean evaluation"></label>
+                    <label>Release / version label <span class="optional">optional</span><input id="evaluationReleaseLabel" maxlength="120" placeholder="e.g. ESMValTool 2.15"></label>
+                    <label class="wide">Description<textarea id="evaluationDescription" rows="2" maxlength="2000" placeholder="What this evaluation checks"></textarea></label>
+                  </div>
+                  <section class="evaluation-section"><h3>1. Choose recipes</h3><p class="hint">Release tests use every path in the currently loaded library. Choose the matching runtime when reviewing a run.</p><div class="evaluation-actions"><input id="evaluationRecipeSearch" type="search" aria-label="Find recipes for this block" placeholder="Search titles or paths"><button id="evaluationSelectMatching" class="button subtle small-button" type="button">Select matching</button><button id="evaluationClearRecipes" class="button ghost small-button" type="button">Clear selection</button></div><label class="evaluation-checkbox"><input id="evaluationIncludeCopies" type="checkbox"> Show copied library paths</label><p id="evaluationSelectionCount" class="hint" role="status"></p><div id="evaluationRecipeChoices" class="recipe-cards evaluation-recipe-gallery evaluation-recipe-choices"></div></section>
+                  <section class="evaluation-section"><h3>2. Add a dataset <span class="optional">optional</span></h3><label class="evaluation-checkbox"><input id="evaluationAddDataset" type="checkbox"> Add this dataset alongside existing inputs in every recipe</label><div id="evaluationDatasetFields" hidden><label>Dataset facets (YAML)<textarea id="evaluationDataset" rows="7" spellcheck="false" placeholder="project: CMIP6&#10;dataset: ACCESS-ESM1-5&#10;exp: historical&#10;ensemble: r1i1p1f1&#10;grid: gn&#10;start_year: 1980&#10;end_year: 2014"></textarea></label><p class="hint">Provide dataset and project, plus the facets needed for your data. Existing model and reference datasets are retained. Library files are never edited.</p></div><div class="evaluation-actions"><select id="evaluationPreviewRecipe" aria-label="Recipe to preview"></select><button id="evaluationPreview" class="button subtle small-button" type="button">Preview recipe YAML</button></div><details id="evaluationPreviewDetails" hidden><summary>Prepared recipe</summary><pre id="evaluationPreviewYaml"></pre></details></section>
+                  <section class="evaluation-section"><h3>3. Choose where outputs go</h3><div class="form-grid"><label>Visibility<select id="evaluationVisibility"><option value="private">Private — owner only</option><option value="shared">Shared — Unix group can read</option></select></label><label id="evaluationGroupLabel" hidden>Unix group<input id="evaluationGroup" placeholder="e.g. xp65" maxlength="64"></label><label class="wide">Destination directory on Gadi<input id="evaluationOutputDir" required placeholder="/scratch/PROJECT/USER/evaluations"></label></div><p id="evaluationOutputHint" class="hint"></p><p class="hint">Each recipe gets its own run directory with logs, recipe YAML, and output/. Include this filesystem in ARE Storage.</p></section>
+                  <div class="evaluation-actions"><button id="evaluationSave" class="button primary" type="submit">Save block</button><button id="evaluationRun" class="button subtle" type="button">Save &amp; review run…</button><button id="evaluationDuplicate" class="button ghost" type="button">Duplicate block</button></div><p id="evaluationRunAccess" class="hint"></p>
+                </form>
+                <section id="evaluationHistoryPanel" hidden>
+                  <div class="evaluation-actions"><label>Evaluation run<select id="evaluationHistory"></select></label><button id="evaluationReloadHistory" class="button subtle small-button" type="button">Reload history</button><button id="evaluationRunAgain" class="button primary" type="button">New run…</button><button id="evaluationRemoveRun" class="button danger small-button" type="button" hidden>Remove run</button></div>
+                  <div id="evaluationRunDetails" hidden><p id="evaluationRunContext" class="hint"></p><div id="evaluationRunCounts" class="evaluation-counts"></div>
+                    <details id="evaluationSharePanel" class="share-results-panel"><summary>Share this evaluation block</summary>
+                      <p id="evaluationShareSummary" class="hint"></p>
+                      <form id="evaluationShareForm" class="shared-space-controls"><label>Destination<select id="evaluationShareDestination"><option value="">Choose a saved shared space</option></select></label><button id="startEvaluationShare" class="button primary" type="submit">Copy full block</button><button id="manageEvaluationSpaces" class="button ghost" type="button">Add or edit a shared space</button></form>
+                      <p class="hint">Includes every recipe in the selected evaluation run, regardless of the current filter or page. Copies output files and keeps outcomes for recipes without outputs. All submitted jobs must have finished. Keep the ARE session running until the transfer finishes.</p>
+                      <p id="evaluationShareStatus" class="hint" role="status"></p><button id="openSharedBlockCopy" class="button subtle" type="button" hidden>Open shared copy</button>
+                    </details>
+                    <div class="evaluation-actions"><button id="evaluationCheckRemaining" class="button subtle small-button" type="button">Check remaining recipes</button><button id="evaluationQueueReady" class="button primary" type="button">Queue ready recipes</button><button id="evaluationStopQueue" class="button subtle small-button" type="button" hidden>Stop further submissions</button><button id="evaluationRefreshAll" class="button subtle small-button" type="button">Refresh all statuses</button><button id="evaluationExport" class="button ghost small-button" type="button">Export report JSON</button></div><p id="evaluationProgress" class="hint" role="status"></p><div class="evaluation-actions"><label>Show<select id="evaluationResultFilter"><option value="">All results</option><option value="passed">Passed</option><option value="failed">Failed</option><option value="blocked">Blocked before submission</option><option value="active">Active PBS jobs</option><option value="ready">Ready to queue</option><option value="not_run">Not checked</option><option value="unknown">Unknown status</option><option value="submission_unknown">Submission uncertain</option><option value="cancelled">Cancelled</option></select></label></div><div class="evaluation-actions evaluation-result-views" role="group" aria-label="Results display"><button id="evaluationResultsGallery" class="button subtle small-button" type="button" aria-pressed="true">Gallery</button><button id="evaluationResultsTable" class="button ghost small-button" type="button" aria-pressed="false">Table</button></div><div id="evaluationRunGallery" class="recipe-cards evaluation-recipe-gallery"></div><div id="evaluationResultTable" class="monitor-table-wrap" hidden><table class="monitor-table evaluation-results"><thead><tr><th>Recipe</th><th>Result</th><th>Details</th><th>Actions</th></tr></thead><tbody id="evaluationResultRows"></tbody></table></div><div class="monitor-pagination"><button id="evaluationResultsPrevious" class="button subtle small-button" type="button">Previous</button><span id="evaluationResultsPage"></span><button id="evaluationResultsNext" class="button subtle small-button" type="button">Next</button></div><p class="hint">Passed means ESMValTool exited with code 0; it does not establish scientific correctness. Statuses are saved PBS observations. Shared files can be read by the selected group on Gadi; Studio run history remains account-specific.</p></div>
+                </section>
+              </div>
             </div>
           </div>
+          <section id="evaluationSharedPanel" hidden aria-label="Shared space">
+            <details id="sharedSpaceSettings" class="shared-space-settings" open><summary>Add or edit a shared space</summary>
+              <form id="sharedSpaceForm" class="shared-space-form">
+                <label>Name<input id="sharedSpaceName" required maxlength="120" placeholder="CM3 outputs"></label>
+                <label class="shared-path">Existing shared directory<input id="sharedSpacePath" required placeholder="/g/data/zv30/esmvaltool-results" maxlength="2048"></label>
+                <label><span>Unix group <span class="optional">for transfers</span></span><input id="sharedSpaceGroup" placeholder="zv30" pattern="[A-Za-z0-9_][A-Za-z0-9_.-]*" maxlength="64"></label>
+                <button class="button primary" type="submit">Load shared space</button>
+              </form>
+              <p class="hint">Use your project's agreed results directory. For zv30, include <code>gdata/zv30</code> in ARE Storage. Readers need filesystem access; a Unix group is needed only when transferring. Loading saves a bookmark for your account.</p>
+              <button id="forgetSharedSpace" class="button ghost small-button" type="button" hidden>Forget bookmark</button>
+            </details>
+            <p id="sharedStatus" class="hint" role="status">Load a shared space to browse its published Studio results.</p>
+            <div class="evaluation-layout">
+              <aside class="evaluation-sidebar"><h3>Shared blocks &amp; results</h3><div id="sharedResults"></div><p class="hint">Published snapshots from this shared space.</p></aside>
+              <div class="evaluation-content">
+                <section id="sharedBlockPanel" hidden aria-label="Shared evaluation block">
+                  <div class="evaluation-tabs"><button id="sharedGalleryTab" class="button subtle" type="button" aria-pressed="false">Recipes</button><button id="sharedDefinitionTab" class="button subtle" type="button" aria-pressed="false">Definition</button><button id="sharedRunsTab" class="button subtle" type="button" aria-pressed="true">Runs &amp; results</button><span class="hint">Read-only shared snapshot</span></div>
+                  <section id="sharedDefinitionPanel" hidden>
+                    <div class="form-grid"><label>Block name<input id="sharedBlockName" readonly></label><label>Release / version label<input id="sharedBlockRelease" readonly></label><label class="wide">Description<textarea id="sharedBlockDescription" rows="2" readonly></textarea></label></div>
+                    <section class="evaluation-section"><h3>Published snapshot</h3><p id="sharedBlockPublication" class="hint"></p><p class="hint">This copy contains the published recipe roster, outcomes, and available outputs. The publisher's editable definition and private run history remain in their personal space.</p></section>
+                  </section>
+                  <section id="sharedCollectionPanel">
+                    <div id="sharedRunControls" class="evaluation-actions"><label>Evaluation run<select id="sharedBlockRun"></select></label><button id="downloadSharedBlock" class="button ghost small-button" type="button">Export report JSON</button></div>
+                    <p id="sharedBlockSummary" class="hint"></p>
+                    <div id="sharedBlockCounts" class="evaluation-counts"></div>
+                    <div class="evaluation-actions"><input id="sharedBlockSearch" type="search" placeholder="Search this block" aria-label="Search recipes in this shared block"><label id="sharedBlockFilterLabel">Show<select id="sharedBlockFilter"><option value="">All results</option><option value="passed">Passed</option><option value="failed">Failed</option><option value="blocked">Blocked before submission</option><option value="cancelled">Cancelled</option><option value="not_run">Not checked</option><option value="ready">Ready to queue</option><option value="unknown">Unknown status</option></select></label></div>
+                    <p id="sharedBlockCount" class="hint" role="status"></p>
+                    <div id="sharedResultViews" class="evaluation-actions evaluation-result-views" role="group" aria-label="Results display"><button id="sharedResultsGallery" class="button subtle small-button" type="button" aria-pressed="true">Gallery</button><button id="sharedResultsTable" class="button ghost small-button" type="button" aria-pressed="false">Table</button></div>
+                    <div id="sharedBlockRecipes" class="recipe-cards evaluation-recipe-gallery"></div>
+                    <div id="sharedBlockTable" class="monitor-table-wrap" hidden><table class="monitor-table evaluation-results"><thead><tr><th>Recipe</th><th>Result</th><th>Details</th><th>Actions</th></tr></thead><tbody id="sharedBlockRows"></tbody></table></div>
+                    <div class="monitor-pagination"><button id="sharedBlockPrevious" class="button subtle small-button" type="button">Previous</button><span id="sharedBlockPage"></span><button id="sharedBlockNext" class="button subtle small-button" type="button">Next</button></div>
+                    <p id="sharedOutcomeNote" class="hint">Passed means ESMValTool exited with code 0; it does not establish scientific correctness. These outcomes are saved in the shared snapshot.</p>
+                  </section>
+                </section>
+                <div id="sharedRecipeHeader" class="shared-recipe-header" hidden><button id="sharedRecipeBack" class="gallery-back" type="button">← Back to evaluation block</button><h2 id="sharedRecipeTitle" tabindex="-1"></h2><p id="sharedRecipePath" class="recipe-path"></p><p id="sharedRecipeStatus" class="hint"></p><button id="sharedRecipeCode" class="button subtle small-button" type="button">Diagnostic code</button></div>
+                <div id="sharedViewerHost"></div>
+              </div>
+            </div>
+          </section>
         </section>
         <section id="runsTab" class="tab-content run-history-tab">
           <div class="runs-header"><div><div class="eyebrow run-scope-label">STUDIO / ALL RECIPES</div><h2>Run history</h2><p id="runsDescription" class="hint">Previous PBS runs, newest first.</p></div><button id="refreshJobs" class="button subtle" type="button">Refresh runs</button></div>
@@ -163,11 +222,30 @@
           <div class="runs-header"><div><div class="eyebrow run-scope-label">STUDIO / ALL RECIPES</div><h2>Results</h2><p class="hint">Explore the report, figures and data from the selected run.</p></div><button id="refreshResults" class="button subtle" type="button">Refresh results</button></div>
           <div class="results-toolbar"><label><span id="resultsRunLabel">Run</span><select id="resultsRun"><option value="">Select a run</option></select></label><button class="button ghost" data-run-tab="runs" type="button">Browse run history</button><button id="resultsLogs" class="button ghost" type="button" disabled>View run logs</button></div>
           <p id="resultsRunStatus" class="hint" role="status"></p>
-          <div class="results-modes" role="group" aria-label="Results view"><button id="reportMode" class="button subtle" type="button" aria-pressed="true">Report</button><button id="filesMode" class="button subtle" type="button" aria-pressed="false">Files</button></div>
-          <section id="resultReport" class="result-report" aria-label="ESMValTool report">
-            <div id="reportToolbar" class="report-toolbar" hidden><label>HTML report<select id="reportSelect"></select></label><button id="reportHome" class="button subtle small-button" type="button">Report home</button><a id="openReport" class="button subtle small-button" target="_blank" rel="noopener noreferrer">Open in new tab ↗</a></div>
-            <p id="reportStatus" class="empty" role="status">Select a run to view its report.</p>
-            <iframe id="reportFrame" title="ESMValTool output report" sandbox="allow-scripts allow-downloads" referrerpolicy="no-referrer" hidden></iframe>
+          <details id="shareResultsPanel" class="share-results-panel"><summary>Transfer results to a shared space</summary>
+            <form id="shareResultsForm" class="shared-space-controls"><label>Destination<select id="shareDestination"><option value="">Choose a saved shared space</option></select></label><button id="startShare" class="button primary" type="submit">Copy results</button><button id="manageSharedSpaces" class="button ghost" type="button">Add or edit a shared space</button></form>
+            <p class="hint">Copies all output files from the selected finished run, including reports and provenance. The source is kept. New files are readable by the selected group. Keep the ARE session running until the transfer finishes.</p>
+            <p id="shareTransferStatus" class="hint" role="status"></p><button id="openSharedCopy" class="button subtle" type="button" hidden>Open shared copy</button>
+          </details>
+          <div id="resultsViewer">
+          <div class="results-modes" role="group" aria-label="Results view"><button id="reportMode" class="button subtle" type="button" aria-pressed="true">Figure gallery</button><button id="filesMode" class="button subtle" type="button" aria-pressed="false">Files</button></div>
+          <section id="resultReport" class="result-report" aria-label="Run figure gallery">
+            <div id="reportToolbar" class="report-toolbar" hidden><label>Result collection<select id="reportSelect"></select></label><button id="reportHome" class="button subtle small-button" type="button">Reload gallery</button></div>
+            <p id="reportStatus" class="empty" role="status">Select a run to explore its figures.</p>
+            <div id="reportGallery" class="report-gallery" hidden>
+              <header id="reportOverview" class="report-overview"></header>
+              <div class="figure-filters"><label>Find a figure<input id="figureSearch" type="search" placeholder="Caption, variable or file name"></label><label>Diagnostic<select id="figureDiagnostic"><option value="">All diagnostics</option></select></label><label>File type<select id="figureKind"><option value="">All formats</option><option value="image">Images</option><option value="pdf">PDF</option></select></label><button id="figureReset" class="button ghost small-button" type="button">Clear filters</button></div>
+              <p id="figureCount" class="hint" role="status"></p>
+              <div id="figureCards" class="figure-cards"></div>
+              <div class="figure-pagination"><button id="figurePreviousPage" class="button subtle small-button" type="button">Previous page</button><span id="figurePage"></span><button id="figureNextPage" class="button subtle small-button" type="button">Next page</button></div>
+            </div>
+            <dialog id="figureViewer" class="figure-viewer" aria-labelledby="figureViewerTitle">
+              <div class="figure-viewer-header"><div><div id="figurePosition" class="eyebrow"></div><h2 id="figureViewerTitle"></h2></div><button id="closeFigureViewer" class="icon-button" type="button" aria-label="Close figure viewer">×</button></div>
+              <div class="figure-viewer-toolbar"><button id="figurePrevious" class="button subtle small-button" type="button">← Previous figure</button><button id="figureNext" class="button subtle small-button" type="button">Next figure →</button><button id="figureZoom" class="button ghost small-button" type="button" aria-pressed="false">Actual size</button><button id="figureDownload" class="button primary small-button" type="button">Download figure</button></div>
+              <div id="figureCanvas" class="figure-canvas"><p class="empty">Loading figure…</p></div>
+              <div id="figurePdfPages" class="pdf-pages" hidden><button id="figurePdfPrevious" class="button subtle small-button" type="button">Previous PDF page</button><span id="figurePdfPage"></span><button id="figurePdfNext" class="button subtle small-button" type="button">Next PDF page</button></div>
+              <div class="figure-viewer-details"><p id="figureCaption"></p><p id="figureFilePath" class="hint"></p><div id="figureLinks" class="figure-links"></div><p id="figureActionStatus" class="hint" role="status"></p></div>
+            </dialog>
           </section>
           <section id="resultFiles" class="result-files" aria-labelledby="outputsTitle" hidden>
             <div class="outputs-heading"><div><h3 id="outputsTitle">Outputs</h3><p id="outputsSummary">Select a run to view its results.</p></div><button id="downloadOutput" class="button subtle" disabled>Download file</button></div>
@@ -175,6 +253,7 @@
             <p id="outputStatus" class="output-status" role="status"></p>
             <div class="outputs-layout"><div id="outputFiles" class="output-files" aria-label="Run output files"></div><div id="outputPreview" class="output-preview"><p class="empty">Plots and text previews appear here.</p></div></div>
           </section>
+          </div>
         </section>
         <section id="monitorTab" class="tab-content">
           <div class="runs-header"><div><div class="eyebrow">STUDIO / ALL RECIPES</div><h2>Recipe monitor</h2></div><button id="refreshMonitor" class="button subtle">Refresh visible runs</button></div>
@@ -282,7 +361,7 @@
           <label>CPUs <input id="ncpus" type="number" min="1" max="48" value="1"></label>
           <label>Memory (GB) <input id="memory_gb" type="number" min="1" max="192" value="4"></label>
           <label>Jobfs (GB) <input id="jobfs_gb" type="number" min="1" value="10"></label>
-          <label>Storage <input id="storage" placeholder="scratch/ab12+gdata/ab12"></label>
+          <label>PBS storage <input aria-describedby="pbsStorageHint" id="storage" placeholder="scratch/ab12+gdata/ab12"></label>
           <label class="wide">Working directory on Gadi <input id="work_dir" placeholder="/scratch/PROJECT/USER/esmval-gui-jobs"></label>
           <label class="wide">Analysis3 version<select id="analysis3_module"><option value="">Current / custom environment</option></select></label>
           <label class="wide">ESMValTool executable <input id="esmvaltool_command" value="esmvaltool" placeholder="esmvaltool or /absolute/path/bin/esmvaltool"></label>
@@ -291,6 +370,7 @@
           <label class="wide">ESMValTool config file <input id="config_file" placeholder="Optional legacy config-user.yml path"></label>
           <label class="wide">MOPPy source directory <span class="optional">native ACCESS, optional if installed</span><input id="moppy_source" placeholder="/path/to/ACCESS-MOPPy/src"></label>
         </div>
+        <p id="pbsStorageHint" class="hint">Studio needs access to the working directory to stage the job. PBS mounts the requested data and runtime projects when the job starts. Review checks your Unix group memberships.</p>
         <p id="projectHint" class="hint">Compute project is shared across single runs and batches. <button id="runSettingsButton" class="button ghost small-button" type="button">Studio settings</button></p>
         <p id="executionHint" class="ssh-hint">Use gadi.nci.org.au or an SSH alias. Leave the username blank to use your SSH config.</p>
         <div class="remote-actions"><button id="probeButton" class="button subtle">Check Gadi connection</button><span id="probeResult"></span></div>
@@ -307,7 +387,7 @@
       <div class="modal-header"><div><div class="eyebrow">STUDIO</div><h2 id="studioSettingsTitle">Settings</h2></div><button id="closeSettings" class="icon-button" type="button" aria-label="Close settings">×</button></div>
       <div class="modal-body">
         <div class="form-grid"><label class="wide">Default Gadi compute project<input id="defaultComputeProject" placeholder="e.g. ab12" pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,31}" maxlength="32" aria-describedby="defaultProjectHint"></label></div>
-        <p id="defaultProjectHint" class="hint">Charges single-recipe runs, selected recipes, and Run all to this project. You must have access to the project on Gadi. Leave blank to detect your default when checking the Gadi connection.</p>
+        <p id="defaultProjectHint" class="hint">Charges single-recipe runs, selected recipes, and Run all to this project. Saved for your Studio account across browser and ARE sessions. Leave blank to detect your Gadi default when opening submission.</p>
         <details id="dataRuntimeSettings" class="data-runtime-settings"><summary>Data and runtime</summary>
           <div class="form-grid">
             <label>SSH host<input id="defaultHost" autocomplete="off" required></label>
@@ -326,18 +406,17 @@
       <div class="modal-footer"><button id="cancelSettings" class="button ghost" type="button">Cancel</button><button class="button primary" type="submit">Save settings</button></div>
     </form>
   </div>
-  <div id="scriptModal" class="modal-backdrop" hidden>
-    <div class="modal script-viewer" role="dialog" aria-modal="true" aria-labelledby="scriptViewerTitle">
-      <div class="modal-header"><div class="script-viewer-heading"><div class="eyebrow">DIAGNOSTIC SCRIPT · READ ONLY</div><h2 id="scriptViewerTitle">Script source</h2><p id="scriptViewerPath"></p></div><button id="closeScriptViewer" class="icon-button" type="button" aria-label="Close script source">×</button></div>
-      <div id="scriptViewerStatus" class="script-viewer-status" role="status">Loading source…</div>
-      <div id="scriptViewerCode" class="script-viewer-code" aria-label="Diagnostic script source" hidden></div>
-      <div class="script-viewer-footer"><span id="scriptViewerMeta"></span><button id="copyScriptSource" class="button subtle small-button" type="button" hidden>Copy source</button></div>
-    </div>
-  </div>
   <input id="fileInput" type="file" accept=".yml,.yaml,text/yaml" hidden>
-  <script src="native.js?v=studio-workspace-3" defer></script>
-  <script src="workspace.js?v=studio-recipe-results-1" defer></script>
-  <script src="app.js?v=studio-recipe-results-1" defer></script>
-  <script src="evaluations.js?v=studio-recipe-results-1" defer></script>
+  <script src="variables.js?v=studio-variable-labels-1" defer></script>
+  <script src="native.js?v=studio-variable-labels-1" defer></script>
+  <script src="workspace.js?v=studio-diagnostics-edit-5" defer></script>
+  <script src="diagnostics.js?v=studio-variable-labels-1" defer></script>
+  <script src="diagnostic-sources.js?v=studio-diagnostic-sources-2" defer></script>
+  <script src="diagnostic-editor.js?v=studio-diagnostic-sources-2" defer></script>
+  <script src="diagnostic-wizard.js?v=studio-variable-labels-1" defer></script>
+  <script src="report-gallery.js?v=studio-shared-blocks-1" defer></script>
+  <script src="app.js?v=studio-recipe-titles-1" defer></script>
+  <script src="shared-spaces.js?v=studio-diagnostic-sources-1" defer></script>
+  <script src="evaluations.js?v=studio-diagnostic-sources-1" defer></script>
 </body>
 </html>

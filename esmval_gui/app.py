@@ -6,14 +6,15 @@ import secrets
 import shutil
 from html import escape
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import auth, catalogue, configuration, esgf, outputs, pdf_preview, recipes, remote, scripts_catalogue, recipe_monitor, resource_profiles, evaluations, native
+from . import auth, catalogue, configuration, esgf, outputs, pdf_preview, recipes, remote, scripts_catalogue, recipe_monitor, resource_profiles, evaluations, native, report_gallery, shared_spaces
+from . import notebooks, script_editor, custom_diagnostics, run_defaults, shared_diagnostics, submission
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -50,6 +51,10 @@ async def require_api_token(request: Request, call_next):
 
 class RecipeInput(BaseModel):
     yaml: str
+
+
+class NotebookExport(RecipeInput):
+    name: str = Field(default="recipe.yml", max_length=500)
 
 
 class RecipeComparison(RecipeInput):
@@ -165,7 +170,44 @@ class ScriptCreate(RecipeInput):
     path: str
 
 
+class ScriptEdit(RecipeInput):
+    diagnostic: str
+    name: str
+    source: str | None = Field(default=None, max_length=512_000)
+    parameters: dict
+    evaluation_run_id: str | None = Field(default=None, max_length=32)
+    evaluation_item_index: int | None = Field(default=None, ge=0)
+
+
+class ScriptHighlight(BaseModel):
+    source: str = Field(max_length=scripts_catalogue.MAX_SOURCE_BYTES)
+    language: Literal['Python', 'NCL', 'R']
+
+
+class CustomVariable(BaseModel):
+    name: str = Field(max_length=120)
+    short_name: str = Field(max_length=120)
+    mip: str = Field(max_length=120)
+    preprocessor: str = Field(default='default', max_length=120)
+
+
+class CustomDiagnostic(RecipeInput):
+    diagnostic: str = Field(max_length=120)
+    script_name: str = Field(max_length=120)
+    description: str = Field(max_length=4000)
+    code: str = Field(max_length=scripts_catalogue.MAX_SOURCE_BYTES)
+    parameters: dict = Field(default_factory=dict)
+    ancestors: list[str] = Field(default_factory=list, max_length=1000)
+    input_mode: Literal['existing', 'new', 'none']
+    variable: CustomVariable | None = None
+
+
+def script_copies_root() -> Path:
+    return Path(os.environ.get('ESMVAL_GUI_SCRIPT_COPIES_DIR', STATE / 'script-copies'))
+
+
 class ProbeInput(BaseModel):
+    defaults_only: bool = False
     host: str = "gadi.nci.org.au"
     username: str = ""
     esmvaltool_command: str = "esmvaltool"
@@ -310,6 +352,7 @@ def health():
         "execution_mode": remote.execution_mode(),
         "are_session": recipe_monitor.is_are(),
         "run_access": run_access,
+        "run_defaults": run_defaults.read(STATE),
         "runtime_setup": os.environ.get("ESMVAL_GUI_RUNTIME_SETUP", "") if remote.execution_mode() == "local" else "",
         "runtime_command": os.environ.get("ESMVAL_GUI_RUNTIME_COMMAND", "esmvaltool") if remote.execution_mode() == "local" else "esmvaltool",
     }
@@ -378,6 +421,14 @@ def new_recipe(body: NewRecipe):
     try:
         source = recipes.build_recipe(**body.model_dump())
         return {"yaml": source, "summary": recipes.summarize(source), "name": body.filename}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/recipe/notebook")
+def export_recipe_notebook(body: NotebookExport):
+    try:
+        return notebooks.export_notebook(body.yaml, body.name, recipes.available_recipe_root(), script_copies_root())
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -452,13 +503,81 @@ def scripts(query: str = Query(default="", max_length=100)):
 
 
 @app.get("/api/scripts/source")
-def script_source(path: str = Query(min_length=1, max_length=500)):
+def script_source(path: str = Query(min_length=1, max_length=2048),
+                  evaluation_run_id: Annotated[str | None, Query(max_length=32)] = None,
+                  evaluation_item_index: Annotated[int | None, Query(ge=0)] = None):
     try:
-        return scripts_catalogue.read_source(recipes.available_recipe_root(), path)
+        references = evaluation_script_references(evaluation_run_id, evaluation_item_index)
+        return scripts_catalogue.read_source(recipes.available_recipe_root(), path, script_copies_root(),
+                                             referenced_paths=references)
     except FileNotFoundError as exc:
         raise HTTPException(404, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(400, 'Cannot read this script. Check file permissions and ARE Storage mounts.') from exc
+
+
+def evaluation_script_references(run_id: str | None, index: int | None) -> frozenset[str]:
+    if run_id is None and index is None:
+        return frozenset()
+    monitor_user(MonitorInput())
+    if run_id is None or index is None:
+        raise ValueError('Choose an evaluation run and recipe together.')
+    return evaluation_call(evaluations.referenced_scripts, STATE, run_id, index)
+
+
+@app.post('/api/scripts/edit')
+def edit_script(body: ScriptEdit):
+    try:
+        references = evaluation_script_references(body.evaluation_run_id, body.evaluation_item_index)
+        return script_editor.edit(body.yaml, body.diagnostic, body.name, body.source,
+                                  body.parameters, recipes.available_recipe_root(), script_copies_root(),
+                                  referenced_paths=references)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(400, 'Cannot save a script copy. Check file permissions and ARE Storage mounts.') from exc
+
+
+@app.post('/api/scripts/highlight')
+def highlight_script(body: ScriptHighlight):
+    # Format unsaved text only; this endpoint never writes or executes code.
+    if len(body.source.encode('utf-8')) > scripts_catalogue.MAX_SOURCE_BYTES:
+        raise HTTPException(400, 'Script is too large to highlight (500 KB limit).')
+    return {'highlighted_lines': scripts_catalogue.highlight_source(body.source, body.language)}
+
+
+@app.get('/api/diagnostics/custom/template')
+def custom_diagnostic_template():
+    return {'source': custom_diagnostics.TEMPLATE, 'guide_url': custom_diagnostics.GUIDE_URL}
+
+
+def custom_diagnostic_values(body: CustomDiagnostic) -> dict:
+    values = body.model_dump()
+    values['source'] = values.pop('yaml')
+    return values
+
+
+@app.post('/api/diagnostics/custom/review')
+def review_custom_diagnostic(body: CustomDiagnostic):
+    try:
+        return custom_diagnostics.review(**custom_diagnostic_values(body))
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post('/api/diagnostics/custom/create')
+def create_custom_diagnostic(body: CustomDiagnostic):
+    try:
+        return custom_diagnostics.create(**custom_diagnostic_values(body),
+                                         root=recipes.available_recipe_root(), copies_root=script_copies_root())
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(400, 'Cannot save the diagnostic. Check file permissions and ARE Storage mounts.') from exc
 
 
 @app.post("/api/profile/create")
@@ -518,11 +637,25 @@ def edit_profile_fields(body: ProfileFields):
 @app.post("/api/remote/probe")
 def probe(body: ProbeInput):
     try:
-        settings = remote.RemoteSettings(**body.model_dump())
+        settings = remote.RemoteSettings(**body.model_dump(exclude={"defaults_only"}))
         return remote.probe(settings.ssh_target, settings.esmvaltool_command, remote.runtime_setup(settings),
-                            allow_fallback=not bool(body.analysis3_module))
+                            allow_fallback=not bool(body.analysis3_module), defaults_only=body.defaults_only)
     except (ValueError, RuntimeError, TimeoutError) as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/remote/defaults")
+def save_run_defaults(body: remote.RemoteSettings):
+    try:
+        return run_defaults.save(STATE, body)
+    except OSError as exc:
+        raise HTTPException(400, "Could not save submission defaults") from exc
+
+
+@app.get("/api/demo/recipe")
+def demo_recipe():
+    source = (Path(__file__).parent / "data/recipe_access_nri_demo.yml").read_text(encoding="utf-8")
+    return {"yaml": source, "resource_profile_path": "examples/recipe_python.yml"}
 
 
 @app.post("/api/remote/preview")
@@ -548,109 +681,7 @@ def preflight(body: RunInput):
     """Bounded checks without uploading files or submitting a PBS job."""
     try:
         summary = recipes.summarize(body.yaml)
-        remote.validate_resources(body.settings)
-        checks = [{"level": "error", "label": "Recipe structure", "detail": message}
-                  for message in summary["messages"]]
-        if remote.execution_mode() == "local":
-            checks.extend(remote.check_local_paths(body.settings))
-        found = remote.probe(body.settings.ssh_target, body.settings.esmvaltool_command,
-                             remote.runtime_setup(body.settings), allow_fallback=not bool(body.settings.analysis3_module))
-        checks.append({"level": "ok" if found.get("pbs") == "yes" else "error", "label": "PBS",
-                       "detail": "qsub found" if found.get("pbs") == "yes" else "qsub unavailable"})
-        executable = found.get("esmvaltool_path")
-        checks.append({"level": "ok" if executable else "error", "label": "ESMValTool",
-                       "detail": executable or "Executable not found"})
-        if body.settings.config_file and found.get("config_mode") == "directory":
-            checks.append({"level": "error", "label": "Configuration format",
-                           "detail": "This runtime uses configuration directories. Clear Config file and set Config directory to the directory containing your YAML settings."})
-        selected_config = body.settings.config_file or body.settings.config_dir or found.get("config_dir") or found.get("config_file", "")
-        config = None
-        try:
-            files = configuration.load_remote_files(body.settings.ssh_target, selected_config)
-            config = configuration.inspect_files(files)
-            checks.append({"level": "ok", "label": "Configuration",
-                           "detail": f"Read {len(files)} YAML file(s) from Gadi"})
-        except ValueError as exc:
-            checks.append({"level": "error" if body.settings.config_file or body.settings.config_dir else "warning",
-                           "label": "Configuration", "detail": str(exc)})
-        projects = sorted({str(item["settings"].get("project")) for item in summary["graph"]["datasets"]
-                           if item["settings"].get("project")}
-                          | {str(item["detail"].get("project")) for item in summary["graph"]["variables"]
-                             if item["detail"].get("project")})
-        storage = set(filter(None, body.settings.storage.split("+")))
-        storage.update(resource_profiles.storage_mounts(body.yaml))
-        if config:
-            storage.update(resource_profiles.configured_storage(config["effective"], projects))
-        if native.has_native(body.yaml):
-            try:
-                if not body.settings.config_dir:
-                    raise ValueError("Select the configuration directory used for this native run")
-                listing = native.inventory(body.settings, effective=config["effective"] if config else None,
-                                           executable=executable,
-                                           projects={f.get("project") for _, f in native.requests(body.yaml) if native.is_native(f)})
-                checks.extend(native.check_requests(body.yaml, listing))
-                storage.update(listing["storage"])
-                checks.append({"level": "ok", "label": "MOPPy adapter", "detail": listing["adapter"]})
-            except ValueError as exc:
-                checks.append({"level": "error", "label": "Native ACCESS", "detail": str(exc)})
-        # The reviewed settings are returned to the browser and used unchanged
-        # for submission. No hidden resource adjustment in the submit endpoint.
-        reviewed_settings = body.settings.model_copy(update={"storage": "+".join(sorted(storage))})
-        if storage:
-            checks.append({"level": "warning", "label": "Data storage",
-                           "detail": "Included configured data roots and selected mounts: " + "+".join(sorted(storage))
-                           + ". Alternative roots may not all be used; symlink targets and exact input files still need checking."})
-        if remote.execution_mode() == "local":
-            for mount in sorted(storage):
-                path = "/" + mount.replace("gdata/", "g/data/", 1)
-                if not Path(path).is_dir():
-                    checks.append({"level": "error", "label": "ARE storage",
-                                   "detail": f"{mount} is unavailable in this session. Include it in ARE Storage and launch a new session."})
-        configured = config["effective"].get("projects") if config else None
-        legacy_roots = config["effective"].get("rootpath") if config else None
-        for project in projects:
-            project_config = configured.get(project) if isinstance(configured, dict) else None
-            if isinstance(project_config, dict) and project_config.get("data"):
-                checks.append({"level": "ok", "label": f"{project} data",
-                               "detail": "Project data source configured; matching input files still need ESMValCore validation"})
-            elif isinstance(legacy_roots, dict) and legacy_roots.get(project):
-                checks.append({"level": "ok", "label": f"{project} data",
-                               "detail": "Legacy rootpath configured; matching input files still need ESMValCore validation"})
-            else:
-                detail = "No project-specific data root in the selected configuration"
-                if isinstance(legacy_roots, dict) and legacy_roots.get("default"):
-                    detail += "; a default root may apply"
-                checks.append({"level": "warning", "label": f"{project} data", "detail": detail})
-        script_paths = sorted({item["path"] for diagnostic in summary["graph"]["diagnostics"]
-                               for item in diagnostic["scripts"] if item["path"]})
-        if executable:
-            try:
-                inspected = remote.inspect_scripts(body.settings.ssh_target, executable, script_paths,
-                                                   remote.runtime_setup(body.settings))
-                versions = inspected.get("versions") or {}
-                checks.append({"level": "ok" if versions.get("ESMValCore") else "warning",
-                               "label": "Gadi environment",
-                               "detail": f"ESMValTool {versions.get('ESMValTool') or 'unknown'} · ESMValCore {versions.get('ESMValCore') or 'unknown'}"})
-                for path, exists in inspected["scripts"].items():
-                    checks.append({"level": "ok" if exists else "warning", "label": "Diagnostic script",
-                                   "detail": f"{path}: {'found' if exists else 'not found in installed ESMValTool'}"})
-                if len(script_paths) > 100:
-                    checks.append({"level": "warning", "label": "Diagnostic scripts",
-                                   "detail": f"Only the first 100 of {len(script_paths)} paths were checked"})
-                needed = sorted({step["name"] for profile in summary["graph"]["profiles"] for step in profile["steps"]})
-                available = inspected.get("preprocessor_steps")
-                if needed and available is not None:
-                    missing = sorted(set(needed) - set(available))
-                    checks.append({"level": "error" if missing else "ok", "label": "Preprocessor steps",
-                                   "detail": "Unsupported on Gadi: " + ", ".join(missing) if missing else f"All {len(needed)} named steps exposed by Gadi ESMValCore"})
-                elif needed:
-                    checks.append({"level": "warning", "label": "Preprocessor steps",
-                                   "detail": "Could not compare named steps with Gadi ESMValCore"})
-            except ValueError as exc:
-                checks.append({"level": "warning", "label": "Gadi installation", "detail": str(exc)})
-        checks.append({"level": "warning", "label": "Input files",
-                       "detail": ("CMIP/observation files and derived or supplementary inputs still need ESMValCore validation"
-                                  if native.has_native(body.yaml) else "Exact dataset facets and files have not been checked on Gadi")})
+        checks, reviewed_settings = submission.review(body.settings, body.yaml, summary)
         return {"ready": not any(item["level"] == "error" for item in checks),
                 "checks": checks, "summary": summary, "settings": reviewed_settings.model_dump()}
     except (ValueError, RuntimeError, TimeoutError) as exc:
@@ -670,22 +701,7 @@ def submit(body: RunInput):
                 raise ValueError("Recipe not found in library") from exc
             body.recipe_path = (root / body.recipe_path).resolve().relative_to(root.resolve()).as_posix()
         summary = recipes.summarize(body.yaml)
-        if summary["messages"]:
-            raise ValueError("Fix recipe structure before submission: " + "; ".join(summary["messages"]))
-        found = remote.probe(body.settings.ssh_target, body.settings.esmvaltool_command, remote.runtime_setup(body.settings),
-                             allow_fallback=not bool(body.settings.analysis3_module))
-        if found.get("pbs") != "yes":
-            raise ValueError("qsub is unavailable on this host")
-        if not found.get("esmvaltool_path"):
-            raise ValueError("ESMValTool executable was not found. Set its path or an environment setup command.")
-        if body.settings.config_file and found.get("config_mode") == "directory":
-            raise ValueError("This ESMValCore runtime requires a config directory. Clear Config file and select Config directory instead.")
-        settings = body.settings.model_copy(update={"esmvaltool_command": found["esmvaltool_path"]})
-        if remote.execution_mode() == "local":
-            errors = [item["detail"] for item in remote.check_local_paths(settings) if item["level"] == "error"]
-            if errors:
-                raise ValueError("; ".join(errors))
-        return remote.submit(settings, body.yaml, STATE, summary["title"], recipe_path=body.recipe_path)
+        return remote.submit(body.settings, body.yaml, STATE, summary["title"], recipe_path=body.recipe_path)
     except (ValueError, RuntimeError, TimeoutError) as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -752,7 +768,15 @@ def job_output(run_id: str, path: str = Query(min_length=1, max_length=2048), do
                page: int = 0):
     monitor_user(MonitorInput())
     try:
-        target = outputs.resolve_file(remote.read_job(STATE, run_id), path)
+        record = remote.read_job(STATE, run_id)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, 'Job not found') from exc
+    return output_response(record, path, download, page)
+
+
+def output_response(record: dict, path: str, download: bool = False, page: int = 0):
+    try:
+        target = outputs.resolve_file(record, path)
         headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
                    "Content-Security-Policy": "sandbox; default-src 'none'"}
         if download:
@@ -777,6 +801,111 @@ def job_output(run_id: str, path: str = Query(min_length=1, max_length=2048), do
         return FileResponse(target, media_type=outputs.IMAGE_TYPES[target.suffix.lower()], headers=headers)
     except FileNotFoundError as exc:
         raise HTTPException(404, "Output file or job not found") from exc
+    except (ValueError, OSError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+def shared_user():
+    try:
+        return recipe_monitor.identity()
+    except (ValueError, RuntimeError, OSError, KeyError) as exc:
+        raise HTTPException(403, 'Shared spaces require an authenticated ARE Studio session') from exc
+
+
+def shared_call(function, *args, preserve_missing=False):
+    shared_user()
+    try:
+        return function(*args)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc) if preserve_missing else 'Shared space or result not found. Check ARE Storage mounts.') from exc
+    except (OSError, ValueError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get('/api/shared-spaces')
+def shared_space_list():
+    return {'spaces': shared_call(shared_spaces.list_spaces, STATE)}
+
+
+@app.post('/api/shared-spaces')
+def shared_space_save(body: shared_spaces.SpaceInput):
+    return shared_call(shared_spaces.save_space, STATE, body)
+
+
+@app.delete('/api/shared-spaces/{space_id}')
+def shared_space_forget(space_id: str):
+    shared_call(shared_spaces.forget_space, STATE, space_id)
+    return {'ok': True}
+
+
+@app.get('/api/shared-spaces/{space_id}/results')
+def shared_results(space_id: str):
+    return shared_call(shared_spaces.list_results, STATE, space_id)
+
+
+@app.get('/api/shared-spaces/{space_id}/results/{result_id}/block')
+def shared_block(space_id: str, result_id: str):
+    return shared_call(shared_spaces.block_result, STATE, space_id, result_id)
+
+
+@app.get('/api/shared-spaces/{space_id}/results/{result_id}/outputs')
+@app.get('/api/shared-spaces/{space_id}/results/{result_id}/items/{item_index}/outputs')
+def shared_outputs(space_id: str, result_id: str, item_index: int | None = None):
+    record = shared_call(shared_spaces.output_record, STATE, space_id, result_id, item_index)
+    return shared_call(outputs.list_files, record)
+
+
+@app.get('/api/shared-spaces/{space_id}/results/{result_id}/items/{item_index}/diagnostics')
+def shared_diagnostic_list(space_id: str, result_id: str, item_index: int):
+    return shared_call(shared_diagnostics.listing, STATE, space_id, result_id, item_index, preserve_missing=True)
+
+
+@app.get('/api/shared-spaces/{space_id}/results/{result_id}/items/{item_index}/diagnostics/{script_index}')
+def shared_diagnostic_source(space_id: str, result_id: str, item_index: int, script_index: int):
+    return shared_call(shared_diagnostics.source, STATE, space_id, result_id, item_index, script_index,
+                       recipes.available_recipe_root(), preserve_missing=True)
+
+
+@app.get('/api/shared-spaces/{space_id}/results/{result_id}/gallery')
+@app.get('/api/shared-spaces/{space_id}/results/{result_id}/items/{item_index}/gallery')
+def shared_gallery(space_id: str, result_id: str, path: Annotated[str, Query(max_length=2048)] = '',
+                   item_index: int | None = None):
+    record = shared_call(shared_spaces.output_record, STATE, space_id, result_id, item_index)
+    return shared_call(report_gallery.gallery, record, path)
+
+
+@app.get('/api/shared-spaces/{space_id}/results/{result_id}/output')
+@app.get('/api/shared-spaces/{space_id}/results/{result_id}/items/{item_index}/output')
+def shared_output(space_id: str, result_id: str, path: str = Query(min_length=1, max_length=2048),
+                  download: bool = False, page: int = 0, item_index: int | None = None):
+    record = shared_call(shared_spaces.output_record, STATE, space_id, result_id, item_index)
+    return output_response(record, path, download, page)
+
+
+@app.post('/api/jobs/{run_id}/share')
+def share_job(run_id: str, body: shared_spaces.ShareInput):
+    user = monitor_user(MonitorInput())
+    try:
+        record = remote.refresh_status(STATE, run_id)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return shared_call(shared_spaces.start_transfer, STATE, record, body.space_id, user)
+
+
+@app.get('/api/shared-transfers/{transfer_id}')
+def shared_transfer(transfer_id: str):
+    return shared_call(shared_spaces.transfer_status, STATE, transfer_id)
+
+
+@app.get("/api/jobs/{run_id}/gallery")
+def job_gallery(run_id: str, path: Annotated[str, Query(max_length=2048)] = ""):
+    monitor_user(MonitorInput())
+    try:
+        return report_gallery.gallery(remote.read_job(STATE, run_id), path)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "Report or job not found") from exc
     except (ValueError, OSError) as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -857,6 +986,7 @@ def evaluation_call(function, *args, **kwargs):
 
 class EvaluationPreview(BaseModel):
     recipe_path: str
+    recipe_source: str | None = Field(default=None, max_length=recipes.MAX_RECIPE_BYTES)
     dataset_yaml: str = Field(default='', max_length=10000)
 
 
@@ -882,16 +1012,26 @@ def evaluation_save(body: evaluations.BlockInput):
 @app.post('/api/evaluation-blocks/preview')
 def evaluation_preview(body: EvaluationPreview):
     root = recipes.available_recipe_root()
-    if root is None:
-        raise HTTPException(400, 'Recipe library is unavailable')
-    original, prepared = evaluation_call(evaluations.prepared_recipe, root, body.recipe_path, body.dataset_yaml)
-    return {'yaml': prepared, 'original_yaml': original, 'changed': original != prepared,
-            'library_info': evaluation_call(recipes.library_recipe_info, root, body.recipe_path)}
+    original, prepared = evaluation_call(evaluations.prepared_recipe, root, body.recipe_path, body.dataset_yaml, body.recipe_source)
+    info = evaluation_call(recipes.library_recipe_info, root, body.recipe_path) if body.recipe_source is None else None
+    return {'yaml': prepared, 'original_yaml': original, 'changed': original != prepared, 'library_info': info}
 
 
 @app.post('/api/evaluation-blocks/{block_id}')
 def evaluation_update(block_id: str, body: evaluations.BlockInput):
     return evaluation_call(evaluations.save_block, STATE, body, block_id)
+
+
+@app.delete('/api/evaluation-blocks/{block_id}')
+def evaluation_remove_block(block_id: str):
+    if evaluation_call(evaluations.list_runs, STATE, block_id):
+        monitor_user(MonitorInput())
+    return evaluation_call(evaluations.remove_block, STATE, block_id)
+
+
+@app.delete('/api/evaluation-blocks/{block_id}/recipes')
+def evaluation_remove_block_recipe(block_id: str, recipe_path: str = Query(max_length=2048)):
+    return evaluation_call(evaluations.remove_block_recipe, STATE, block_id, recipe_path)
 
 
 @app.get('/api/evaluation-blocks/{block_id}/runs')
@@ -918,6 +1058,24 @@ def evaluation_run(run_id: str):
     return evaluation_call(evaluations.describe_run, STATE, run_id)
 
 
+@app.delete('/api/evaluation-runs/{run_id}')
+def evaluation_remove_run(run_id: str):
+    monitor_user(MonitorInput())
+    return evaluation_call(evaluations.remove_run, STATE, run_id)
+
+
+@app.delete('/api/evaluation-runs/{run_id}/items/{index}')
+def evaluation_remove_run_item(run_id: str, index: int):
+    monitor_user(MonitorInput())
+    return evaluation_call(evaluations.remove_run_item, STATE, run_id, index)
+
+
+@app.post('/api/evaluation-runs/{run_id}/share')
+def share_evaluation(run_id: str, body: shared_spaces.ShareInput):
+    user = monitor_user(MonitorInput())
+    return shared_call(shared_spaces.start_evaluation_transfer, STATE, run_id, body.space_id, user)
+
+
 @app.post('/api/evaluation-runs/{run_id}/items/{index}/check')
 def evaluation_check(run_id: str, index: int):
     monitor_user(MonitorInput())
@@ -942,7 +1100,7 @@ def evaluation_source(run_id: str, index: int):
 def evaluation_recipe(run_id: str, index: int):
     monitor_user(MonitorInput())
     source = evaluation_call(evaluations.read_source, STATE, run_id, index)
-    item = evaluation_call(evaluations.describe_run, STATE, run_id)['items'][index]
+    item = evaluation_call(evaluations.describe_item, STATE, run_id, index)
     root = recipes.available_recipe_root()
     info = None
     if root:
@@ -981,6 +1139,26 @@ def javascript():
     return FileResponse(ROOT / "web" / "app.js", media_type="text/javascript")
 
 
+@app.get("/variables.js")
+def variables_javascript():
+    return FileResponse(ROOT / "web" / "variables.js", media_type="text/javascript")
+
+
+@app.get('/diagnostic-sources.js')
+def diagnostic_sources_javascript():
+    return FileResponse(ROOT / 'web' / 'diagnostic-sources.js', media_type='text/javascript')
+
+
+@app.get("/report-gallery.js")
+def report_gallery_javascript():
+    return FileResponse(ROOT / "web" / "report-gallery.js", media_type="text/javascript")
+
+
+@app.get('/shared-spaces.js')
+def shared_spaces_javascript():
+    return FileResponse(ROOT / 'web' / 'shared-spaces.js', media_type='text/javascript')
+
+
 @app.get("/style.css")
 def stylesheet():
     return FileResponse(ROOT / "web" / "style.css", media_type="text/css")
@@ -999,6 +1177,21 @@ def native_javascript():
 @app.get('/workspace.js')
 def workspace_javascript():
     return FileResponse(ROOT / 'web' / 'workspace.js', media_type='text/javascript')
+
+
+@app.get('/diagnostics.js')
+def diagnostics_javascript():
+    return FileResponse(ROOT / 'web' / 'diagnostics.js', media_type='text/javascript')
+
+
+@app.get('/diagnostic-editor.js')
+def diagnostic_editor_javascript():
+    return FileResponse(ROOT / 'web' / 'diagnostic-editor.js', media_type='text/javascript')
+
+
+@app.get('/diagnostic-wizard.js')
+def diagnostic_wizard_javascript():
+    return FileResponse(ROOT / 'web' / 'diagnostic-wizard.js', media_type='text/javascript')
 
 
 @app.get("/esmvaltool-logo.png")

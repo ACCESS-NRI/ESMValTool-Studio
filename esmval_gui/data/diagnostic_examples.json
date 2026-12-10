@@ -1,0 +1,14 @@
+{
+  "recipe_russell18jgr.yml": {
+    "recipes/figures/russell18jgr/Fig3_Subantarctic-Fronts.png": {
+      "scripts": ["russell18jgr/russell18jgr-fig3b.ncl"],
+      "caption": "Latitudinal position of the Subantarctic Front.",
+      "mapping_note": "The documentation swaps the two front captions. This example is matched using the title inside the plot and the diagnostic script."
+    },
+    "recipes/figures/russell18jgr/Fig3_Polar-Front.png": {
+      "scripts": ["russell18jgr/russell18jgr-fig3b-2.ncl"],
+      "caption": "Latitudinal position of the Polar Front.",
+      "mapping_note": "The documentation swaps the two front captions. This example is matched using the title inside the plot and the diagnostic script."
+    }
+  }
+}

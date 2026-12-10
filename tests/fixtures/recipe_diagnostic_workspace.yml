@@ -1,0 +1,49 @@
+# Local editor example; choose real datasets and installed scripts before running.
+documentation:
+  title: Diagnostic workspace example
+  description: Explore two model members, a reference, and connected scientific scripts.
+  authors: [example]
+preprocessors:
+  climatology:
+    time_statistics: {operator: mean}
+  annual:
+    annual_statistics: {operator: mean}
+diagnostics:
+  temperature:
+    title: Compare temperature climatologies
+    description: |
+      Compare two model members with a reference temperature field.
+      Preserve spatial dimensions for the comparison. The script determines the products.
+    variables:
+      model_tas:
+        short_name: tas
+        mip: Amon
+        preprocessor: climatology
+        start_year: 1985
+        end_year: 2005
+        additional_datasets:
+          - {dataset: ModelA, project: CMIP6, exp: historical, ensemble: r1i1p1f1, start_year: 1980, end_year: 2000}
+          - {dataset: ModelA, project: CMIP6, exp: historical, ensemble: r2i1p1f1, start_year: 1990, end_year: 2010}
+      reference_tas:
+        short_name: tas
+        mip: Amon
+        preprocessor: climatology
+        timerange: 1985/2005
+        additional_datasets:
+          - {dataset: Reference, project: OBS6, type: reanaly, version: 1, tier: 3}
+    scripts:
+      compute:
+        script: example_compute.py
+        ancestors: [model_tas, reference_tas]
+        custom_options: {preserve_this: true}
+      plot:
+        script: example_plot.py
+        ancestors: [compute]
+        caption: Temperature comparison
+  report:
+    title: Summarise the comparison
+    description: Consume the figure task from the temperature diagnostic.
+    scripts:
+      summary:
+        script: example_report.py
+        ancestors: [temperature/plot]

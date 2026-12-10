@@ -1,5 +1,5 @@
 /* Evaluation definitions and durable batches share Studio's authenticated API. */
-const evaluationState = {blocks: [], id: null, sourceKind: 'library', selected: new Set(), run: null, page: 0, version: 0, loaded: false, loading: false, refreshing: false, pollOffset: 0, pane: 'definition', resultView: 'gallery'};
+const evaluationState = {blocks: [], id: null, sourceKind: 'library', selected: new Set(), run: null, page: 0, version: 0, loaded: false, loading: false, refreshing: false, removing: false, pollOffset: 0, pane: 'definition', resultView: 'gallery'};
 const evaluationLabels = {passed: 'Passed', failed: 'Failed', blocked: 'Blocked before submission', active: 'Active', ready: 'Ready', not_run: 'Not checked', checking: 'Checking', unknown: 'Unknown', submission_unknown: 'Submission uncertain', cancelled: 'Cancelled'};
 
 function evaluationMessage(message, error = false) {
@@ -9,14 +9,18 @@ function evaluationMessage(message, error = false) {
 function evaluationDefinition() {
   return {name: $('evaluationName').value.trim(), description: $('evaluationDescription').value.trim(),
     release_label: $('evaluationReleaseLabel').value.trim(), recipe_paths: [...evaluationState.selected],
+    ...(Object.keys(evaluationState.recipeSources || {}).length ? {recipe_sources: Object.fromEntries(Object.entries(evaluationState.recipeSources).filter(([path]) => evaluationState.selected.has(path)))} : {}),
+    ...(Object.keys(evaluationState.recipeSettings || {}).length ? {recipe_settings: Object.fromEntries(Object.entries(evaluationState.recipeSettings).filter(([path]) => evaluationState.selected.has(path)))} : {}),
     dataset_yaml: $('evaluationAddDataset').checked ? $('evaluationDataset').value : '',
     output_dir: $('evaluationOutputDir').value.trim(), visibility: $('evaluationVisibility').value,
     shared_group: $('evaluationVisibility').value === 'shared' ? $('evaluationGroup').value.trim() : ''};
 }
 function renderEvaluationAccess() {
   const tracking = evaluationState.sourceKind === 'existing_runs';
-  $('evaluationRun').disabled = !state.runAccess || tracking;
-  $('evaluationRunAgain').disabled = !state.runAccess || !evaluationState.id || tracking;
+  $('evaluationRun').disabled = !state.runAccess || tracking || !evaluationState.selected.size || evaluationState.removing;
+  $('evaluationRunAgain').disabled = !state.runAccess || !evaluationState.id || tracking || !evaluationState.selected.size || evaluationState.removing;
+  $('evaluationRemoveBlock').hidden = !evaluationState.id;
+  $('evaluationRemoveBlock').disabled = !!evaluationRemovalBusy(evaluationState.run);
   $('evaluationRunAgain').hidden = tracking;
   $('evaluationRunAccess').textContent = tracking
     ? 'Tracks existing jobs with their original recipe snapshots. Open Runs & results to refresh status, view outputs and read logs.'
@@ -51,11 +55,14 @@ function evaluationCanReplace() {
 }
 function selectEvaluation(block, replaceHistory = false) {
   state.evaluationRecipe = null;
+  state.resultRecipe = null;
   $('evaluationRecipeContext').hidden = true;
   $('recipeComparison').innerHTML = '<option value="opened">Recipe when opened</option>';
   evaluationState.version++;
   evaluationState.id = block.id || null;
   evaluationState.sourceKind = block.source_kind || 'library';
+  evaluationState.recipeSources = block.recipe_sources || {};
+  evaluationState.recipeSettings = block.recipe_settings || {};
   evaluationState.run = null;
   evaluationState.selected = new Set(block.recipe_paths || []);
   for (const [id, key] of [['evaluationName','name'],['evaluationDescription','description'],['evaluationReleaseLabel','release_label'],['evaluationDataset','dataset_yaml'],['evaluationOutputDir','output_dir'],['evaluationVisibility','visibility'],['evaluationGroup','shared_group']]) $(id).value = block[key] || (key === 'visibility' ? 'private' : '');
@@ -103,7 +110,7 @@ function evaluationChoices() {
   const items = $('evaluationIncludeCopies').checked ? [...library] : uniqueLibraryRecipes(library);
   const paths = new Set(items.map(item => item.path));
   for (const path of evaluationState.selected) if (!paths.has(path)) {
-    items.push(library.find(item => item.path === path) || {path, title: 'Recipe unavailable in the current library'});
+    items.push(library.find(item => item.path === path) || {path, title: evaluationState.recipeSources?.[path] ? 'Saved campaign recipe' : 'Recipe unavailable in the current library'});
   }
   const query = $('evaluationRecipeSearch').value.toLowerCase().trim();
   return items.filter(item => `${item.title || ''} ${item.path}`.toLowerCase().includes(query));
@@ -111,12 +118,13 @@ function evaluationChoices() {
 function renderEvaluationChoices() {
   const items = evaluationChoices();
   $('evaluationSelectionCount').textContent = `${evaluationState.selected.size} selected · ${items.length} shown`;
-  $('evaluationRecipeChoices').innerHTML = items.map(item => `<article class="evaluation-recipe-card ${evaluationState.selected.has(item.path) ? 'selected' : ''}">${recipeCardMarkup(item)}<label class="evaluation-recipe-choice"><input type="checkbox" data-evaluation-recipe="${escapeHtml(item.path)}" ${evaluationState.selected.has(item.path) ? 'checked' : ''} ${evaluationState.sourceKind === 'existing_runs' ? 'disabled' : ''}><span>Include in block<small>${escapeHtml(item.path)}</small></span></label></article>`).join('') || '<p class="hint">No matching recipes.</p>';
+  $('evaluationRecipeChoices').innerHTML = items.map(item => `<article class="evaluation-recipe-card ${evaluationState.selected.has(item.path) ? 'selected' : ''}">${recipeCardMarkup(item)}<div class="evaluation-actions"><button class="button ghost small-button" type="button" data-evaluation-code-path="${escapeHtml(item.path)}">Diagnostic code</button></div><label class="evaluation-recipe-choice"><input type="checkbox" data-evaluation-recipe="${escapeHtml(item.path)}" ${evaluationState.selected.has(item.path) ? 'checked' : ''} ${evaluationState.sourceKind === 'existing_runs' ? 'disabled' : ''}><span>Include in block<small>${escapeHtml(item.path)}</small></span></label></article>`).join('') || '<p class="hint">No matching recipes.</p>';
   if (evaluationState.pane === 'definition' && state.view === 'evaluations') observeGalleryFigures($('evaluationRecipeChoices'), $('evaluationRecipeChoices'), evaluationState);
   const previous = $('evaluationPreviewRecipe').value;
   $('evaluationPreviewRecipe').innerHTML = [...evaluationState.selected].map(path => `<option value="${escapeHtml(path)}">${escapeHtml(path)}</option>`).join('');
   if (evaluationState.selected.has(previous)) $('evaluationPreviewRecipe').value = previous;
   $('evaluationPreview').disabled = !evaluationState.selected.size || evaluationState.sourceKind === 'existing_runs';
+  renderEvaluationAccess();
 }
 function evaluationLibraryItem(path) {
   return (state.library || []).find(item => item.path === path) || {path, name: path.split('/').pop()};
@@ -132,7 +140,7 @@ function renderEvaluationGallery() {
   const items = [...evaluationState.selected].map(evaluationLibraryItem)
     .filter(item => `${item.path} ${item.title || ''}`.toLowerCase().includes(query));
   $('evaluationGallerySummary').textContent = `${items.length} of ${evaluationState.selected.size} recipes · Open a card for its pipeline, YAML, changes and run history.`;
-  $('evaluationRecipeGallery').innerHTML = items.map(item => `<article class="evaluation-recipe-card">${recipeCardMarkup(evaluationCardItem(item.path, null, true))}<p class="evaluation-card-path">${escapeHtml(item.path)}</p></article>`).join('') || '<p class="hint">No recipes to show. Edit the selection to add recipes, or clear your search.</p>';
+  $('evaluationRecipeGallery').innerHTML = items.map(item => `<article class="evaluation-recipe-card">${recipeCardMarkup(evaluationCardItem(item.path, null, true))}<p class="evaluation-card-path">${escapeHtml(item.path)}</p><div class="evaluation-actions"><button class="button ghost small-button" type="button" data-evaluation-code-path="${escapeHtml(item.path)}">Diagnostic code</button><button class="button danger small-button" type="button" data-evaluation-remove-recipe="${escapeHtml(item.path)}" aria-label="Remove ${escapeHtml(item.path)} from block" ${evaluationState.removing ? 'disabled' : ''}>Remove from block</button></div></article>`).join('') || '<p class="hint">No recipes to show. Edit the selection to add recipes, or clear your search.</p>';
   $('evaluationEditSelection').hidden = evaluationState.sourceKind === 'existing_runs';
   if (evaluationState.pane === 'gallery' && state.view === 'evaluations') observeGalleryFigures($('evaluationRecipeGallery'), $('evaluationsTab'), evaluationState);
 }
@@ -140,7 +148,7 @@ function evaluationVersionKey(run) { return `${run.id}:${run.index}`; }
 function evaluationVersionLabel(run) {
   return `${new Date(run.created_at).toLocaleString()}${run.release_label ? ' · ' + run.release_label : ''} · ${evaluationLabels[run.status] || run.status} · ${run.id}`;
 }
-async function openEvaluationRecipe(path, snapshot = null, tab = state.runAccess ? 'results' : 'pipeline', previousContext = null) {
+async function openEvaluationRecipe(path, snapshot = null, tab = state.runAccess && evaluationState.sourceKind === 'existing_runs' ? 'results' : 'about', previousContext = null) {
   const request = state.libraryRequest = (state.libraryRequest || 0) + 1;
   const version = evaluationState.version, current = state.yaml;
   const context = previousContext ? {...previousContext, path} : {
@@ -181,7 +189,7 @@ async function openEvaluationRecipe(path, snapshot = null, tab = state.runAccess
     if (!isCurrent() || !canReplaceRecipe()) return false;
     const result = snapshot
       ? await api(`/evaluation-runs/${snapshot.id}/items/${snapshot.index}/recipe`)
-      : await post('/evaluation-blocks/preview', {recipe_path: path, dataset_yaml: context.datasetYaml});
+      : await post('/evaluation-blocks/preview', {recipe_path: path, dataset_yaml: context.datasetYaml, recipe_source: evaluationState.recipeSources?.[path]});
     if (!isCurrent() || (state.yaml !== current && !canReplaceRecipe())) return false;
     setRecipe(result.yaml, path, false, result.library_info, false, path, {}, null);
     state.recipeBaseline = result.original_yaml ?? result.yaml;
@@ -254,9 +262,8 @@ async function renderRecipeChanges() {
   } catch (error) { if (current()) $('recipeChangesStatus').textContent = error.message; }
 }
 async function saveEvaluation() {
-  if (evaluationState.sourceKind === 'existing_runs') return null;
+  if (evaluationState.sourceKind === 'existing_runs' || evaluationState.removing) return null;
   if (!$('evaluationForm').reportValidity()) return null;
-  if (!evaluationState.selected.size) { evaluationMessage('Select at least one recipe.', true); return null; }
   $('evaluationSave').disabled = true;
   const body = evaluationDefinition();
   const version = evaluationState.version;
@@ -272,6 +279,78 @@ async function saveEvaluation() {
     return block;
   } catch (error) { evaluationMessage(error.message, true); return null; }
   finally { $('evaluationSave').disabled = false; }
+}
+function renderEvaluationRemoval() {
+  renderEvaluationAccess(); renderEvaluationGallery(); renderEvaluationRun();
+}
+async function removeEvaluationBlock() {
+  const id = evaluationState.id;
+  if (!id || evaluationState.removing || state.batchBusy) return;
+  const block = evaluationState.blocks.find(block => block.id === id);
+  if (!window.confirm(`Remove evaluation block "${block?.name || $('evaluationName').value}" and all its evaluation run history?${state.evaluationDirty ? '\nUnsaved block changes will be discarded.' : ''}\nPBS jobs, output files and shared copies will be kept.`)) return;
+  evaluationState.removing = true; evaluationState.version++; renderEvaluationRemoval();
+  try {
+    await api(`/evaluation-blocks/${id}`, {method: 'DELETE'});
+    evaluationState.blocks = evaluationState.blocks.filter(block => block.id !== id);
+    if (evaluationState.id === id) {
+      selectEvaluation(evaluationState.blocks[0] || {name: '', recipe_paths: [], output_dir: $('work_dir').value, visibility: 'private'}, true);
+      evaluationMessage('Evaluation block and its run history removed.');
+    } else renderEvaluationBlocks();
+  } catch (error) { evaluationMessage(error.message, true); }
+  finally { evaluationState.removing = false; renderEvaluationRemoval(); }
+}
+async function removeEvaluationRecipe(path) {
+  if (!evaluationState.selected.has(path) || evaluationState.removing) return;
+  if (!window.confirm(`Remove "${path}" from this block?\nExisting evaluation runs, library files and output files will be kept.`)) return;
+  const id = evaluationState.id;
+  const saved = evaluationState.blocks.find(block => block.id === id)?.recipe_paths.includes(path);
+  if (!saved) {
+    evaluationState.selected.delete(path); state.evaluationDirty = true;
+    renderEvaluationChoices(); renderEvaluationGallery();
+    evaluationMessage('Recipe removed from the selection. Save the block to keep this change.');
+    return;
+  }
+  evaluationState.removing = true; evaluationState.version++; renderEvaluationRemoval();
+  try {
+    const block = await api(`/evaluation-blocks/${id}/recipes?${new URLSearchParams({recipe_path: path})}`, {method: 'DELETE'});
+    evaluationState.blocks = evaluationState.blocks.map(item => item.id === id ? block : item);
+    if (evaluationState.id === id) {
+      evaluationState.selected.delete(path);
+      const definition = evaluationDefinition();
+      state.evaluationDirty = evaluationState.sourceKind !== 'existing_runs' && JSON.stringify(definition) !== JSON.stringify(Object.fromEntries(Object.keys(definition).map(key => [key, block[key]])));
+      $('evaluationPreviewDetails').hidden = true;
+      renderEvaluationChoices();
+      evaluationMessage('Recipe removed from the block. Existing runs are unchanged.');
+    }
+    renderEvaluationBlocks();
+  } catch (error) { evaluationMessage(error.message, true); }
+  finally { evaluationState.removing = false; renderEvaluationRemoval(); }
+}
+function evaluationRemovalBusy(run) {
+  return evaluationState.removing || state.batchBusy || run?.submission_active || run?.items.some(item => item.phase === 'checking');
+}
+async function removeEvaluationRun(index = null) {
+  const run = evaluationState.run;
+  if (!run || !state.runAccess || evaluationRemovalBusy(run)) return;
+  const item = index === null ? null : run.items.find(item => item.index === index);
+  if (index !== null && !item) return;
+  const prompt = item ? `Remove "${item.path}" from this evaluation run?\nThe block's recipe selection and other runs will be kept.`
+    : `Remove evaluation run ${run.id} from "${run.block.name}"?\nThe block and its other runs will be kept.`;
+  if (!window.confirm(`${prompt}\nPBS jobs, output files and shared copies will be kept.`)) return;
+  evaluationState.removing = true;
+  const version = ++evaluationState.version;
+  renderEvaluationRemoval();
+  try {
+    const updated = await api(`/evaluation-runs/${run.id}${item ? '/items/' + index : ''}`, {method: 'DELETE'});
+    if (version !== evaluationState.version || evaluationState.run?.id !== run.id) return;
+    evaluationState.run = item ? updated : null;
+    if (!item) await loadEvaluationHistory();
+    evaluationMessage(item ? 'Recipe removed from this run.' : 'Evaluation run removed.');
+  } catch (error) { evaluationMessage(error.message, true); }
+  finally { evaluationState.removing = false; renderEvaluationRemoval(); }
+}
+function evaluationRemoveItemButton(item, run) {
+  return `<button class="button danger small-button" type="button" data-evaluation-remove-item="${item.index}" aria-label="Remove ${escapeHtml(item.path)} from this run" ${evaluationRemovalBusy(run) ? 'disabled' : ''}>Remove from run</button>`;
 }
 function evaluationPane(pane, reload = true, replaceHistory = false) {
   evaluationState.pane = pane;
@@ -321,19 +400,27 @@ function evaluationVisibleItems() {
   evaluationState.page = Math.min(evaluationState.page, pages - 1);
   return {items, pages, visible: items.slice(evaluationState.page * 25, (evaluationState.page + 1) * 25)};
 }
+function evaluationCountsMarkup(total, counts) {
+  return [['total','Recipes'],['passed','Passed'],['failed','Failed'],['blocked','Blocked'],['active','Active'],
+    ...['ready','not_run','checking','unknown','submission_unknown','cancelled'].filter(key => counts[key]).map(key => [key,evaluationLabels[key]])]
+    .map(([key,label]) => `<div class="evaluation-count"><strong>${key === 'total' ? total : counts[key] || 0}</strong>${escapeHtml(label)}</div>`).join('');
+}
 function renderEvaluationRun() {
   const run = evaluationState.run;
   $('evaluationRunDetails').hidden = !run;
+  $('evaluationRemoveRun').hidden = !run;
+  $('evaluationRemoveRun').disabled = !run || evaluationRemovalBusy(run);
+  if (typeof renderEvaluationSharing === 'function') renderEvaluationSharing(run);
   if (!run) return;
   const counts = run.counts;
   const tracking = run.block.source_kind === 'existing_runs';
   $('evaluationRunContext').textContent = `${run.block.name}${run.block.release_label ? ` · ${run.block.release_label}` : ''} · ${new Date(run.created_at).toLocaleString()} · ${run.block.visibility === 'shared' ? 'Shared with ' + run.block.shared_group : 'Private'} · ${run.block.output_dir}${run.block.dataset_yaml ? ' · Dataset added to recipe snapshots' : ''}`;
-  $('evaluationRunCounts').innerHTML = [['total','Recipes'],['passed','Passed'],['failed','Failed'],['blocked','Blocked'],['active','Active'], ...['ready','not_run','checking','unknown','submission_unknown','cancelled'].filter(key => counts[key]).map(key => [key,evaluationLabels[key]])].map(([key,label]) => `<div class="evaluation-count"><strong>${key === 'total' ? run.total : counts[key]}</strong>${escapeHtml(label)}</div>`).join('');
+  $('evaluationRunCounts').innerHTML = evaluationCountsMarkup(run.total, counts);
   const pending = run.items.filter(item => ['pending','checking'].includes(item.phase));
   $('evaluationCheckRemaining').hidden = tracking || !pending.length;
   $('evaluationQueueReady').hidden = tracking;
-  $('evaluationCheckRemaining').disabled = state.batchBusy || run.submission_active;
-  $('evaluationQueueReady').disabled = !counts.ready || pending.length > 0 || run.submission_active || state.batchBusy;
+  $('evaluationCheckRemaining').disabled = state.batchBusy || run.submission_active || evaluationState.removing;
+  $('evaluationQueueReady').disabled = !counts.ready || pending.length > 0 || run.submission_active || state.batchBusy || evaluationState.removing;
   $('evaluationQueueReady').textContent = `Queue ${counts.ready} ready ${counts.ready === 1 ? 'recipe' : 'recipes'}`;
   $('evaluationStopQueue').hidden = !run.submission_active;
   $('evaluationStopQueue').disabled = run.stop_requested;
@@ -347,12 +434,12 @@ function renderEvaluationRun() {
   $('evaluationResultsPage').textContent = `${items.length} recipes · Page ${evaluationState.page + 1} of ${pages}`;
   $('evaluationResultsPrevious').disabled = !evaluationState.page;
   $('evaluationResultsNext').disabled = evaluationState.page + 1 >= pages;
-  $('evaluationResultRows').innerHTML = visible.map(item => `<tr><td><button class="evaluation-recipe-link" type="button" data-evaluation-open="${item.index}" ${item.prepared_sha256 ? '' : 'disabled'}>${escapeHtml(item.path)}</button><small>${escapeHtml(item.job?.job_id || '')}</small></td><td><span class="monitor-state ${escapeHtml(item.status)}">${escapeHtml(evaluationLabels[item.status])}</span><small>${escapeHtml(item.job?.last_status?.checked_at ? 'Checked ' + new Date(item.job.last_status.checked_at).toLocaleString() : '')}</small></td><td>${item.error ? `<p class="batch-error">${escapeHtml(item.error)}</p>` : ''}<details><summary>Checks, resources &amp; destination</summary><p>${escapeHtml(resourceSummary(item.settings))}</p><p>${escapeHtml(item.job?.remote_dir || `${run.block.output_dir}/${item.run_id}`)}</p><p>Recipe SHA-256: ${escapeHtml(item.prepared_sha256 || 'Not prepared')}</p>${(item.checks || []).map(check => `<p>${escapeHtml(check.level)} · ${escapeHtml(check.label)}: ${escapeHtml(check.detail)}</p>`).join('')}</details></td><td><div class="monitor-actions">${item.job ? `<button class="button subtle small-button" type="button" data-evaluation-job="${escapeHtml(item.job.id)}" data-destination="results">Results</button><button class="button ghost small-button" type="button" data-evaluation-job="${escapeHtml(item.job.id)}" data-destination="logs">Logs</button>` : ''}${item.prepared_sha256 ? `<button class="button ghost small-button" type="button" data-evaluation-source="${item.index}">Download YAML</button>` : ''}</div></td></tr>`).join('');
+  $('evaluationResultRows').innerHTML = visible.map(item => `<tr><td><button class="evaluation-recipe-link" type="button" data-evaluation-open="${item.index}" ${item.prepared_sha256 ? '' : 'disabled'}>${escapeHtml(item.path)}</button><small>${escapeHtml(item.job?.job_id || '')}</small></td><td><span class="monitor-state ${escapeHtml(item.status)}">${escapeHtml(evaluationLabels[item.status])}</span><small>${escapeHtml(item.job?.last_status?.checked_at ? 'Checked ' + new Date(item.job.last_status.checked_at).toLocaleString() : '')}</small></td><td>${item.error ? `<p class="batch-error">${escapeHtml(item.error)}</p>` : ''}<details><summary>Checks, resources &amp; destination</summary><p>${escapeHtml(resourceSummary(item.settings))}</p><p>${escapeHtml(item.job?.remote_dir || `${run.block.output_dir}/${item.run_id}`)}</p><p>Recipe SHA-256: ${escapeHtml(item.prepared_sha256 || 'Not prepared')}</p>${(item.checks || []).map(check => `<p>${escapeHtml(check.level)} · ${escapeHtml(check.label)}: ${escapeHtml(check.detail)}</p>`).join('')}</details></td><td><div class="monitor-actions"><button class="button ghost small-button" type="button" data-evaluation-code="${item.index}">Diagnostic code</button>${item.job ? `<button class="button subtle small-button" type="button" data-evaluation-job="${escapeHtml(item.job.id)}" data-destination="results">Results</button><button class="button ghost small-button" type="button" data-evaluation-job="${escapeHtml(item.job.id)}" data-destination="logs">Logs</button>` : ''}${item.prepared_sha256 ? `<button class="button ghost small-button" type="button" data-evaluation-source="${item.index}">Download YAML</button>` : ''}${evaluationRemoveItemButton(item, run)}</div></td></tr>`).join('');
   $('evaluationResultTable').hidden = evaluationState.resultView !== 'table';
   $('evaluationRunGallery').hidden = evaluationState.resultView !== 'gallery';
   $('evaluationResultsGallery').setAttribute('aria-pressed', String(evaluationState.resultView === 'gallery'));
   $('evaluationResultsTable').setAttribute('aria-pressed', String(evaluationState.resultView === 'table'));
-  $('evaluationRunGallery').innerHTML = visible.map(item => `<article class="evaluation-recipe-card">${recipeCardMarkup(evaluationCardItem(item.path, item.job))}<div class="evaluation-card-result"><span class="monitor-state ${escapeHtml(item.status)}">${escapeHtml(evaluationLabels[item.status])}</span><p class="evaluation-card-path">${escapeHtml(item.path)}</p>${item.error ? `<p class="batch-error">${escapeHtml(item.error)}</p>` : ''}<div class="evaluation-actions">${item.prepared_sha256 ? `<button class="button subtle small-button" type="button" data-evaluation-open="${item.index}" data-evaluation-tab="yaml">View YAML</button>` : '<span class="hint">No saved snapshot</span>'}${item.job ? `<button class="button subtle small-button" type="button" data-evaluation-job="${escapeHtml(item.job.id)}" data-destination="results">Results</button><button class="button ghost small-button" type="button" data-evaluation-job="${escapeHtml(item.job.id)}" data-destination="logs">Logs</button>` : ''}</div></div></article>`).join('') || '<p class="hint">No recipes match this result filter.</p>';
+  $('evaluationRunGallery').innerHTML = visible.map(item => `<article class="evaluation-recipe-card">${recipeCardMarkup(evaluationCardItem(item.path, item.job))}<div class="evaluation-card-result"><span class="monitor-state ${escapeHtml(item.status)}">${escapeHtml(evaluationLabels[item.status])}</span><p class="evaluation-card-path">${escapeHtml(item.path)}</p>${item.error ? `<p class="batch-error">${escapeHtml(item.error)}</p>` : ''}<div class="evaluation-actions"><button class="button ghost small-button" type="button" data-evaluation-code="${item.index}">Diagnostic code</button>${item.prepared_sha256 ? `<button class="button subtle small-button" type="button" data-evaluation-open="${item.index}" data-evaluation-tab="yaml">View YAML</button>` : '<span class="hint">No saved snapshot</span>'}${item.job ? `<button class="button subtle small-button" type="button" data-evaluation-job="${escapeHtml(item.job.id)}" data-destination="results">Results</button><button class="button ghost small-button" type="button" data-evaluation-job="${escapeHtml(item.job.id)}" data-destination="logs">Logs</button>` : ''}${evaluationRemoveItemButton(item, run)}</div></div></article>`).join('') || '<p class="hint">No recipes match this result filter.</p>';
   if (evaluationState.pane === 'runs' && state.view === 'evaluations') {
     if (evaluationState.resultView === 'gallery') observeGalleryFigures($('evaluationRunGallery'), $('evaluationsTab'), evaluationState);
     else clearGalleryFigures(evaluationState);
@@ -360,6 +447,7 @@ function renderEvaluationRun() {
 }
 async function openEvaluationReview() {
   if (!state.runAccess || state.batchBusy || evaluationState.sourceKind === 'existing_runs') return;
+  if (!evaluationState.selected.size) { evaluationMessage('Select at least one recipe before starting a run.', true); return; }
   if (!state.monitorUser) await checkMonitorAccess();
   if (!state.monitorUser) return;
   const block = await saveEvaluation();
@@ -368,6 +456,12 @@ async function openEvaluationReview() {
   const originalWorkDir = $('work_dir').value;
   openMonitorBatch(block.recipe_paths);
   state.runBatch.evaluationBlock = block;
+  const saved = Object.values(block.recipe_settings || {});
+  if (saved.length && saved.every(value => value.project === saved[0].project)) $('project').value = saved[0].project;
+  for (const item of state.runBatch.items) {
+    item.savedSettings = block.recipe_settings?.[item.path];
+    item.yaml = block.recipe_sources?.[item.path];
+  }
   state.runBatch.originalWorkDir = originalWorkDir;
   $('work_dir').value = block.output_dir; $('work_dir').readOnly = true;
   $('runTitle').textContent = 'Review evaluation: ' + block.name;
@@ -377,7 +471,7 @@ async function openEvaluationReview() {
 function renderEvaluationBatch() {
   const batch = state.runBatch;
   $('batchSummary').textContent = `${batch.evaluationBlock.name} · ${batch.items.length} recipes · ${batch.evaluationBlock.visibility === 'shared' ? 'Shared with ' + batch.evaluationBlock.shared_group : 'Private outputs'} · ${batch.evaluationBlock.output_dir}`;
-  $('batchRecipes').innerHTML = batch.items.map(item => `<div class="batch-item"><div><strong>${escapeHtml(item.path)}</strong><span>${escapeHtml(item.status || 'Not checked')}</span><p>${escapeHtml(resourceSummary(item.reviewedSettings || batchItemSettings(item)))}</p>${item.error ? `<p class="batch-error">${escapeHtml(item.error)}</p>` : ''}${item.checks?.length ? `<details><summary>Preflight details</summary>${item.checks.map(check => `<p>${escapeHtml(check.level)} · ${escapeHtml(check.label)}: ${escapeHtml(check.detail)}</p>`).join('')}</details>` : ''}</div></div>`).join('');
+  $('batchRecipes').innerHTML = batch.items.map(item => `<div class="batch-item"><div><strong>${escapeHtml(item.path)}</strong><span>${escapeHtml(item.status || 'Not checked')}</span><p>${escapeHtml(resourceSummary(item.reviewedSettings || batchItemSettings(item)))}</p>${item.savedSettings ? `<p>Saved settings · Project: ${escapeHtml(item.savedSettings.project)} · Runtime: ${escapeHtml(item.savedSettings.analysis3_module)} · Config: ${escapeHtml(item.savedSettings.config_dir)} · Adapter: ${escapeHtml(item.savedSettings.moppy_source)}</p>` : ''}${item.error ? `<p class="batch-error">${escapeHtml(item.error)}</p>` : ''}${preflightDetails(item.checks || [])}</div></div>`).join('');
 }
 async function checkEvaluationRecipes(run, onItem = () => {}) {
   const pending = run.items.filter(item => ['pending','checking'].includes(item.phase));
@@ -432,7 +526,7 @@ async function submitEvaluationBatch() {
   finally { setBatchBusy(false); }
 }
 async function refreshEvaluation(all = false) {
-  if (!state.runAccess || !evaluationState.run || evaluationState.refreshing) return;
+  if (!state.runAccess || !evaluationState.run || evaluationState.refreshing || evaluationState.removing) return;
   evaluationState.refreshing = true;
   const runId = evaluationState.run.id; const version = evaluationState.version;
   $('evaluationRefreshAll').disabled = true;
@@ -448,11 +542,13 @@ async function refreshEvaluation(all = false) {
     }
     if (!all && candidates.length) evaluationState.pollOffset = (evaluationState.pollOffset + 25) % candidates.length;
     if (version === evaluationState.version && evaluationState.run?.id === runId) { evaluationState.run = run; renderEvaluationRun(); }
-  } catch (error) { evaluationMessage(error.message, true); }
+  } catch (error) { if (version === evaluationState.version) evaluationMessage(error.message, true); }
   finally { evaluationState.refreshing = false; $('evaluationRefreshAll').disabled = false; }
 }
 
 $('evaluationNew').addEventListener('click', () => newEvaluation());
+$('evaluationRemoveBlock').addEventListener('click', removeEvaluationBlock);
+$('evaluationRemoveRun').addEventListener('click', () => removeEvaluationRun());
 $('evaluationRelease').addEventListener('click', () => newEvaluation(true));
 $('evaluationBlocks').addEventListener('click', event => {
   const button = event.target.closest('[data-block]');
@@ -471,6 +567,10 @@ $('evaluationRecipeChoices').addEventListener('change', event => {
   state.evaluationDirty = true; renderEvaluationChoices();
 });
 for (const id of ['evaluationRecipeChoices', 'evaluationRecipeGallery']) $(id).addEventListener('click', event => {
+  const code = event.target.closest('[data-evaluation-code-path]');
+  if (code) { StudioDiagnosticSources.personal(code.dataset.evaluationCodePath); return; }
+  const remove = event.target.closest('[data-evaluation-remove-recipe]');
+  if (remove) { removeEvaluationRecipe(remove.dataset.evaluationRemoveRecipe); return; }
   const card = event.target.closest('[data-path]');
   if (card) openEvaluationRecipe(card.dataset.path);
 });
@@ -505,7 +605,7 @@ $('evaluationDuplicate').addEventListener('click', () => {
 });
 $('evaluationPreview').addEventListener('click', async () => {
   try {
-    const result = await post('/evaluation-blocks/preview', {recipe_path: $('evaluationPreviewRecipe').value, dataset_yaml: evaluationDefinition().dataset_yaml});
+    const result = await post('/evaluation-blocks/preview', {recipe_path: $('evaluationPreviewRecipe').value, dataset_yaml: evaluationDefinition().dataset_yaml, recipe_source: evaluationState.recipeSources?.[$('evaluationPreviewRecipe').value]});
     $('evaluationPreviewDetails').hidden = false; $('evaluationPreviewDetails').open = true;
     $('evaluationPreviewYaml').textContent = result.yaml;
   } catch (error) {evaluationMessage(error.message, true);}
@@ -535,6 +635,14 @@ for (const [id,action] of [['evaluationQueueReady','queue'],['evaluationStopQueu
 async function openEvaluationResult(event) {
   const run = evaluationState.run;
   if (!run) return;
+  const code = event.target.closest('[data-evaluation-code]');
+  if (code) {
+    const item = run.items.find(item => item.index === Number(code.dataset.evaluationCode));
+    if (item) await StudioDiagnosticSources.personal(item.path, {id: run.id, index: item.index, prepared_sha256: item.prepared_sha256});
+    return;
+  }
+  const remove = event.target.closest('[data-evaluation-remove-item]');
+  if (remove) { await removeEvaluationRun(Number(remove.dataset.evaluationRemoveItem)); return; }
   const job = event.target.closest('[data-evaluation-job]');
   const open = event.target.closest('[data-evaluation-open]');
   const card = event.target.closest('[data-path]');

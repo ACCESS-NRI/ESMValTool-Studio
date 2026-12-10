@@ -443,7 +443,7 @@ diagnostics:
 class RemoteTests(unittest.TestCase):
     @patch("esmval_gui.app.remote.inspect_scripts", return_value={"root": "/env/diag_scripts", "scripts": {"examples/diagnostic.py": True}})
     @patch("esmval_gui.app.configuration.load_remote_files", return_value=[{"name": "config.yml", "content": "projects: {CMIP6: {data: {default: /g/data/oi10}}}"}])
-    @patch("esmval_gui.app.remote.probe", return_value={"pbs": "yes", "esmvaltool_path": "/env/bin/esmvaltool"})
+    @patch("esmval_gui.remote.submission_host", return_value={"pbs": True, "staging": True, "groups": {"ab12", "cd34", "oi10"}, "executable": "/env/bin/esmvaltool"})
     def test_preflight_is_read_only_and_reports_unchecked_data(self, _probe, _files, _scripts):
         from esmval_gui.app import RunInput, preflight
         recipe = """documentation: {title: Demo}
@@ -513,17 +513,17 @@ diagnostics: {maps: {variables: {tas: {}}, scripts: {plot: {script: examples/dia
 
     @patch("esmval_gui.remote.ssh")
     def test_submit_uploads_recipe_and_script_then_qsub(self, ssh):
-        ssh.side_effect = ["", "", "", "12345.gadi-pbs"]
+        ssh.side_effect = ["PBS=yes\nSTAGING=yes\nGROUPS=ab12 cd34", "", "", "", "12345.gadi-pbs"]
         with tempfile.TemporaryDirectory() as tmp:
             job = submit(self.settings(), "documentation: {}\ndiagnostics: {}\n", Path(tmp))
             self.assertEqual(job["job_id"], "12345.gadi-pbs")
-            self.assertEqual(ssh.call_count, 4)
-            self.assertIn("documentation:", ssh.call_args_list[1].args[2])
+            self.assertEqual(ssh.call_count, 5)
+            self.assertIn("documentation:", ssh.call_args_list[2].args[2])
             self.assertTrue((Path(tmp) / f"{job['id']}.json").exists())
 
     @patch("esmval_gui.remote.ssh")
     def test_submit_remembers_explicit_username_for_job_followup(self, ssh):
-        ssh.side_effect = ["", "", "", "12345.gadi-pbs"]
+        ssh.side_effect = ["PBS=yes\nSTAGING=yes\nGROUPS=ab12 cd34", "", "", "", "12345.gadi-pbs"]
         with tempfile.TemporaryDirectory() as tmp:
             settings = self.settings().model_copy(update={"username": "nciuser"})
             job = submit(settings, "documentation: {}\ndiagnostics: {}\n", Path(tmp))
@@ -532,18 +532,18 @@ diagnostics: {maps: {variables: {tas: {}}, scripts: {plot: {script: examples/dia
 
     @patch("esmval_gui.remote.ssh")
     def test_submit_reports_upload_stage_without_queueing(self, ssh):
-        ssh.side_effect = ["", RuntimeError("Permission denied")]
+        ssh.side_effect = ["PBS=yes\nSTAGING=yes\nGROUPS=ab12 cd34", "", RuntimeError("Permission denied")]
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaisesRegex(RuntimeError, "Could not upload the recipe on Gadi: Permission denied"):
-                submit(self.settings(), "documentation: {}\n", Path(tmp))
-        self.assertEqual(ssh.call_count, 2)
+                submit(self.settings(), "documentation: {}\ndiagnostics: {}\n", Path(tmp))
+        self.assertEqual(ssh.call_count, 3)
 
     @patch("esmval_gui.remote.ssh")
     def test_submit_reports_qsub_failure(self, ssh):
-        ssh.side_effect = ["", "", "", RuntimeError("qsub: invalid project")]
+        ssh.side_effect = ["PBS=yes\nSTAGING=yes\nGROUPS=ab12 cd34", "", "", "", RuntimeError("qsub: invalid project")]
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaisesRegex(RuntimeError, "Could not queue the PBS job on Gadi: qsub: invalid project"):
-                submit(self.settings(), "documentation: {}\n", Path(tmp))
+                submit(self.settings(), "documentation: {}\ndiagnostics: {}\n", Path(tmp))
 
     @patch("esmval_gui.remote.status", return_value={"state": "queued"})
     @patch("esmval_gui.remote.ssh")

@@ -97,7 +97,7 @@ class ResourceProfileTests(unittest.TestCase):
         self.assertEqual(len(catalogue['profiles']['recipe_schlund20esd.yml']['samples']), 2)
 
     @patch('esmval_gui.app.remote.inspect_scripts', return_value={'scripts': {}})
-    @patch('esmval_gui.app.remote.probe', return_value={'pbs': 'yes', 'esmvaltool_path': '/env/bin/esmvaltool'})
+    @patch('esmval_gui.remote.submission_host', return_value={'pbs': True, 'staging': True, 'groups': {'ab12', 'custom', 'oi10'}, 'executable': '/env/bin/esmvaltool'})
     @patch('esmval_gui.app.configuration.load_remote_files', return_value=[{
         'name': 'data.yml', 'content': 'rootpath: {CMIP6: /g/data/oi10/CMIP6, OBS: /g/data/ct11/obs}\n'}])
     def test_preflight_returns_storage_for_review_without_mutating_request(self, *_):
@@ -109,7 +109,7 @@ diagnostics: {maps: {variables: {tas: {}}, scripts: {plot: {script: examples/dia
         with patch('esmval_gui.app.remote.execution_mode', return_value='ssh'):
             result = preflight(body)
         self.assertTrue(result['ready'])
-        self.assertEqual(result['settings']['storage'], 'gdata/custom+gdata/oi10')
+        self.assertEqual(result['settings']['storage'], 'gdata/custom+gdata/oi10+scratch/ab12')
         self.assertEqual(body.settings.storage, 'gdata/custom')
         body.settings = RemoteSettings(**result['settings'])
         self.assertIn('storage=gdata/custom+gdata/oi10+scratch/ab12', preview(body)['script'])

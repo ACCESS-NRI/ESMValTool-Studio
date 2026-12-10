@@ -20,7 +20,7 @@ expanding **Advanced options** for the module settings:
 | --- | --- |
 | Module directories | `/apps/Modules/modulefiles /g/data/xp65/public/modules` |
 | Modules | `python3/3.11.7 esmvaltool-studio` |
-| Storage | Include `gdata/xp65`, your working directory's `scratch/PROJECT`, and any data/configuration filesystems needed |
+| Storage | Include `gdata/xp65` for Studio and the working directory’s filesystem. Add other projects only for files you want to browse in ARE. |
 | Python or Conda virtual environment base | Leave empty |
 | Conda environment | Leave empty |
 | Extra Jupyter arguments / Pre-script | Leave empty |
@@ -71,22 +71,23 @@ in Studio. Ending the ARE session does not cancel those diagnostic jobs.
    default site configuration from being merged unexpectedly. Include all
    data filesystems referenced by the recipe/configuration in job **Storage**.
 4. Select resources, **Review & check**, then **Queue job**. Preflight checks
-   runtime/configuration access, PBS, working-directory permissions and visible
-   project mounts. It does not establish that the exact climate input files exist.
+   PBS availability, staging permissions and group membership for the compute
+   and storage projects. Readable configuration and manifest files help Studio
+   suggest storage. Review job-time warnings and include any required input projects.
 5. Open a recipe's **Runs** tab to browse its previous runs and monitor their
    status. Select **Monitor / logs** to track stdout and stderr in the separate
    **Logs** tab. Active runs refresh every 30 seconds while the page is visible.
    Use **Cancel job** when needed; completed jobs remain in the run history.
    **All runs** includes runs from every recipe and older runs without a linked
    library recipe.
-6. Open the recipe's **Results** tab, or select **Results** on a run, to explore ESMValTool's
-   generated HTML report in a full-width workspace. Its filters and relative
-   links remain available; **Open in new tab** opens the report separately.
-   Switch to **Files** to filter or search individual outputs. Images and PDF
-   pages render inside Studio; YAML, provenance and other text files show as
-   text. **Download file** returns the original file, including NetCDF data or
-   a complete PDF. Report links expire after one hour; **Refresh results** or
-   **Report home** renews them.
+6. Open the recipe's **Results** tab, or select **Results** on a run, to explore
+   the figure gallery. Report information appears above the figures; search
+   captions and filter by diagnostic or format. Click a figure for an enlarged
+   view, zoom, PDF pages, and original figure or provenance downloads. Figures
+   load through Studio's authenticated API without navigating to Jupyter links.
+   **Refresh results** or **Reload gallery** updates the collection. Runs without
+   a report still show their available figures. Switch to **Files** to inspect
+   text, provenance and data outputs or download the original report.
 
 The landing page shows a searchable recipe gallery with titles and example
 figures. Select a card to open its recipe. Studio displays the logo and a loading
@@ -143,8 +144,8 @@ your selected queue, and your usual NCI project. In **Advanced options**, enter:
 
 Include every project filesystem needed by the session in **Storage**. For a
 home-directory installation with a bundled recipe library, the editor does not
-require `gdata/xp65`. Reading project configuration/data or testing job access
-requires the corresponding storage mounts.
+require `gdata/xp65`. Browsing configuration and data interactively requires
+the corresponding storage mounts.
 
 Click **Launch**, then **Open JupyterLab** when running. ARE supplies its session
 password automatically; the resulting page should be Studio. No second Studio
@@ -157,10 +158,10 @@ Sessions when finished; closing the browser tab does not stop the job.
 
 ## Pilot boundaries
 
-- An ARE session cannot acquire additional filesystem mounts after launch. If
-  preflight reports missing storage, launch a new session with the required
-  mounts. The PBS script adds storage for explicit working/configuration/runtime
-  paths; recipe data storage must still be selected by the user.
+- The working directory must be accessible to ARE so Studio can write the recipe
+  and submission script. PBS mounts the job’s own requested runtime and data
+  filesystems. To browse those files interactively, include their projects in
+  ARE Storage at launch.
 - The shared scientific runtime is separate from Studio's Python environment.
   Private installations must configure an available ESMValTool runtime when the
   shared `analysis3-26.10` module is unavailable.
@@ -231,6 +232,56 @@ Do not set the ARE deployment marker in standalone launch scripts. The normal
 standalone launcher clears an inherited marker; SSH access to Gadi does not grant
 access to these features. The recipe editor and single-recipe submission remain
 available to other users.
+
+### Shared result spaces
+
+The **Space** selector in **Evaluation blocks** switches between personal and
+saved shared spaces. Shared spaces are available to authenticated ARE users
+independently of the Runs/Recipe monitor allowlist. It reads portable result copies using the ARE
+session owner's filesystem permissions. Private job history, job controls and
+the action to publish an existing run retain their current allowlist checks.
+
+Users bookmark an existing project directory, optionally setting its Unix group
+for transfers. For example, a team may designate `/g/data/zv30/esmvaltool-results`
+for CM3 and mount `gdata/zv30` in ARE Storage. The directory must be provisioned
+with appropriate project permissions; Studio does not create or chmod it.
+
+The six CM3 experiment examples published on 8 December 2026 are available at
+`/g/data/zv30/esmvaltool-results`, readable by the `zv30` group. Readers include
+`gdata/xp65+gdata/zv30` in ARE Storage, then use **Evaluation blocks → Space → Load a shared
+space…** with that directory and a name such as **CM3 examples**. The Unix group
+field can be left blank for viewing. No Runs/Recipe monitor allowlist entry is
+needed. Each block includes 21 recipes and all available outputs; missing results
+retain their unknown status. Saved recipe YAML and a recipe roster are also
+available in each published directory. These copies are dated snapshots.
+
+The **CM3 diagnostic source code** shared entry provides scripts and helpers for
+all six blocks, including recipes without outputs. Existing recipe results also
+expose direct script previews and `source-bundle.zip` under `diagnostic-source`
+in **Files**. The complete sources and provenance manifest are stored at
+`/g/data/zv30/esmvaltool-results/diagnostic-sources`; the manifest distinguishes
+verified campaign hashes from snapshots of the recorded runtime.
+
+**Results → Transfer results to a shared space** copies a finished run's outputs
+into a unique group-readable directory. Readers load the same shared directory
+in their own session, with no access to the source run required.
+
+Bookmarks and transfer status are stored in `shared-spaces/` and
+`shared-transfers/` under the account's Studio state directory. Transfer workers
+run in the server (two at most); keep ARE running until they finish. Only complete
+copies are listed. Interrupted transfers do not resume after restart and may
+leave a hidden `.studio-transfer-…` directory for the owner to remove. Shared
+copies contain outputs plus descriptive metadata, not private PBS job records.
+
+**Evaluation blocks → Runs & results → Share this evaluation block** publishes
+one selected evaluation run as a single portable collection, including every
+recipe and its outcome. Submitted jobs are refreshed before copying and must
+have finished. Recipes without outputs are retained in the block summary;
+unreadable output trees fail the transfer without publishing a partial block.
+The evaluation manifest uses `esmval-studio-evaluation-v1` and contains a bounded
+recipe roster; output trees live at `items/INDEX/output` inside the published
+directory. Existing individual-result copies remain supported. Readers can open
+each recipe's outputs and download the complete summary without monitor access.
 
 ### Evaluation blocks
 
