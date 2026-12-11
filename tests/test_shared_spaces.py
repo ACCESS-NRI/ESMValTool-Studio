@@ -22,7 +22,10 @@ class SharedSpaceTests(unittest.TestCase):
         self.root.chmod(0o755)
         self.state = self.root / 'private-state'
         self.destination = self.root / 'shared'
-        self.destination.mkdir(mode=0o750)
+        self.destination.mkdir(mode=0o700)
+        # A new directory can inherit the temporary parent's group on macOS.
+        os.chown(self.destination, -1, os.getegid())
+        self.destination.chmod(0o750)
         self.source = self.root / 'run/output'
         self.source.mkdir(parents=True)
         (self.source / 'plots').mkdir()
