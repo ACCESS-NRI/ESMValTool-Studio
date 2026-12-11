@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ESMValTool Studio</title>
   <script>try { if (localStorage.getItem('esmval-studio-theme') === 'dark') document.documentElement.dataset.theme = 'dark'; } catch (_) {}</script>
-  <link rel="stylesheet" href="style.css?v=studio-recipe-titles-1">
+  <link rel="stylesheet" href="style.css?v=studio-settings-config-1">
 </head>
 <body>
   <div class="shell global-view-active gallery-view-active">
@@ -82,7 +82,7 @@
           <p id="evaluationRecipeVersionNote" class="hint" role="status"></p><button id="evaluationCurrentRecipe" class="button ghost small-button" type="button" hidden>Open current block recipe</button>
         </div>
         <div id="pendingEdits" class="pending-edits" role="status" hidden></div>
-        <div class="tabs"><button class="tab active" data-tab="about" type="button">About this recipe</button><button class="tab" data-tab="results" type="button" hidden>Results</button><button class="tab" data-tab="diagnostics" type="button">Diagnostics</button><button class="tab" data-tab="pipeline">Overview graph</button><button class="tab" data-tab="builder">Preprocessor builder</button><button class="tab" data-tab="yaml">YAML editor</button><button class="tab" data-tab="changes" type="button">Changes</button><button class="tab" data-tab="config">Configuration</button><button class="tab" data-tab="runs" type="button" hidden>Run history</button><button class="tab" data-tab="logs" type="button" hidden>Logs</button><span class="tab-spacer"></span><span id="validationStatus" class="validation-status">Ready</span></div>
+        <div class="tabs"><button class="tab active" data-tab="about" type="button">About this recipe</button><button class="tab" data-tab="results" type="button" hidden>Results</button><button class="tab" data-tab="diagnostics" type="button">Diagnostics</button><button class="tab" data-tab="pipeline">Overview graph</button><button class="tab" data-tab="builder">Preprocessor builder</button><button class="tab" data-tab="yaml">YAML editor</button><button class="tab" data-tab="changes" type="button">Changes</button><button class="tab" data-tab="runs" type="button" hidden>Run history</button><button class="tab" data-tab="logs" type="button" hidden>Logs</button><span class="tab-spacer"></span><span id="validationStatus" class="validation-status">Ready</span></div>
         <section id="aboutTab" class="tab-content active" aria-label="About this recipe">
           <div id="recipeStory" class="recipe-story" hidden></div>
         </section>
@@ -103,20 +103,6 @@
         </section>
         <section id="yamlTab" class="tab-content yaml-tab"><div class="editor-header"><strong id="yamlFileName">recipe.yml</strong><span>Changes update the pipeline as you type</span><button id="viewPipeline" class="button subtle small-button" type="button">View pipeline →</button></div><div id="yamlFeedback" class="yaml-feedback" role="status" hidden></div><textarea id="yamlEditor" spellcheck="false" aria-label="Recipe YAML"></textarea></section>
         <section id="changesTab" class="tab-content changes-tab"><h2>Recipe changes</h2><label>Compare the open recipe with <select id="recipeComparison"><option value="opened">Recipe when opened</option></select></label><button id="refreshRecipeChanges" class="button subtle small-button" type="button">Refresh comparison</button><p id="recipeChangesStatus" class="hint" role="status"></p><pre id="recipeChanges" aria-label="Recipe YAML differences"></pre></section>
-        <section id="configTab" class="tab-content config-tab">
-          <div class="config-heading"><div><div class="eyebrow">ESMVALTOOL SETTINGS</div><h2>Configuration</h2><p>Load layered YAML files to see their combined settings and where each value comes from.</p></div></div>
-          <div class="config-import">
-            <div class="config-import-actions"><button id="configOpenFiles" class="button primary" type="button">Open YAML files</button><button id="configOpenFolder" class="button subtle" type="button">Open folder</button><button id="configClear" class="button ghost" type="button">Clear</button></div>
-            <input id="configFileInput" type="file" accept=".yml,.yaml" multiple hidden><input id="configFolderInput" type="file" webkitdirectory multiple hidden>
-            <form id="configRemoteForm" class="config-remote-form"><label>SSH host<input id="configHost" value="gadi.nci.org.au" autocomplete="off" aria-label="Gadi SSH host"></label><label>NCI username <span class="optional">optional</span><input id="configUsername" autocomplete="username" placeholder="From SSH config if blank"></label><label>File or directory on Gadi <span class="optional">blank: standard user config</span><input id="configPath" placeholder="/home/your-user/.config/esmvaltool" aria-label="Gadi configuration path"></label><button id="configLoadRemote" class="button subtle" type="submit">Load from Gadi</button></form>
-            <p class="config-explain">Files merge in the order shown below. Later files take precedence; nested settings combine. This view includes selected files only. ESMValCore defaults and command line options may change runtime values.</p><p id="configStatus" class="config-status" role="status"></p>
-          </div>
-          <div id="configFileList" class="config-file-list"></div>
-          <div id="configOverview"></div>
-          <div id="configSources"></div>
-          <div id="configSettings"></div>
-          <div id="configOverrides"></div>
-        </section>
       </main>
 
       <aside id="recipeInspector" class="inspector panel" hidden><div id="inspectorResize" role="separator" tabindex="0" aria-label="Resize details panel" aria-orientation="vertical" aria-valuemin="280" aria-valuemax="560" aria-valuenow="320"></div><div class="panel-heading"><div><div class="eyebrow">INSPECT</div><h2>Details</h2></div></div><div id="inspectorContent" class="inspector-content"><div class="empty-state small">Select a profile, variable, or diagnostic in the pipeline.</div></div></aside>
@@ -383,39 +369,56 @@
     </div>
   </div>
   <div id="settingsModal" class="modal-backdrop" hidden>
-    <form id="studioSettingsForm" class="modal studio-settings-modal" role="dialog" aria-modal="true" aria-labelledby="studioSettingsTitle">
+    <div class="modal studio-settings-modal" role="dialog" aria-modal="true" aria-labelledby="studioSettingsTitle">
       <div class="modal-header"><div><div class="eyebrow">STUDIO</div><h2 id="studioSettingsTitle">Settings</h2></div><button id="closeSettings" class="icon-button" type="button" aria-label="Close settings">×</button></div>
       <div class="modal-body">
-        <div class="form-grid"><label class="wide">Default Gadi compute project<input id="defaultComputeProject" placeholder="e.g. ab12" pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,31}" maxlength="32" aria-describedby="defaultProjectHint"></label></div>
-        <p id="defaultProjectHint" class="hint">Charges single-recipe runs, selected recipes, and Run all to this project. Saved for your Studio account across browser and ARE sessions. Leave blank to detect your Gadi default when opening submission.</p>
-        <details id="dataRuntimeSettings" class="data-runtime-settings"><summary>Data and runtime</summary>
-          <div class="form-grid">
-            <label>SSH host<input id="defaultHost" autocomplete="off" required></label>
-            <label>NCI username <span class="optional">optional</span><input id="defaultUsername" autocomplete="username"></label>
-            <label class="wide">ESMValTool configuration directory<input id="defaultConfigDir" placeholder="/path/to/config"></label>
-            <label class="wide">Analysis3 module <span class="optional">blank for custom environment</span><input id="defaultModule" placeholder="e.g. conda/analysis3-26.10"></label>
-            <label class="wide">ESMValTool executable<input id="defaultExecutable" required></label>
-            <label class="wide">Custom environment setup<input id="defaultSetup" placeholder="Used when Analysis3 module is blank"></label>
-            <label class="wide">MOPPy source directory <span class="optional">optional if installed</span><input id="defaultMoppy" placeholder="/path/to/ACCESS-MOPPy/src"></label>
+        <form id="studioSettingsForm">
+          <div class="form-grid"><label class="wide">Default Gadi compute project<input id="defaultComputeProject" placeholder="e.g. ab12" pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,31}" maxlength="32" aria-describedby="defaultProjectHint"></label></div>
+          <p id="defaultProjectHint" class="hint">Charges single-recipe runs, selected recipes, and Run all to this project. Saved for your Studio account across browser and ARE sessions. Leave blank to detect your Gadi default when opening submission.</p>
+          <details id="dataRuntimeSettings" class="settings-section"><summary>Data and runtime</summary>
+            <div class="form-grid">
+              <label>SSH host<input id="defaultHost" autocomplete="off" required></label>
+              <label>NCI username <span class="optional">optional</span><input id="defaultUsername" autocomplete="username"></label>
+              <label class="wide">ESMValTool configuration directory<input id="defaultConfigDir" placeholder="/path/to/config"></label>
+              <label class="wide">Analysis3 module <span class="optional">blank for custom environment</span><input id="defaultModule" placeholder="e.g. conda/analysis3-26.10"></label>
+              <label class="wide">ESMValTool executable<input id="defaultExecutable" required></label>
+              <label class="wide">Custom environment setup<input id="defaultSetup" placeholder="Used when Analysis3 module is blank"></label>
+              <label class="wide">MOPPy source directory <span class="optional">optional if installed</span><input id="defaultMoppy" placeholder="/path/to/ACCESS-MOPPy/src"></label>
+            </div>
+            <p class="hint">Dataset discovery and submission use these settings. For native ACCESS runs, select a configuration containing the prepared MOPPy manifest.</p>
+          </details>
+          <p class="hint">These defaults apply to future submissions. Set the working directory and storage when reviewing a run.</p>
+          <p id="settingsError" class="remote-error" role="alert" hidden></p>
+        </form>
+        <details id="esmvaltoolConfiguration" class="settings-section">
+          <summary>ESMValTool configuration</summary>
+          <p class="hint">Inspect the merged settings and their source files. Loaded files stay in this browser tab.</p>
+          <div class="config-import">
+            <div class="config-import-actions"><button id="configOpenFiles" class="button primary" type="button">Open YAML files</button><button id="configOpenFolder" class="button subtle" type="button">Open folder</button><button id="configClear" class="button ghost" type="button">Clear</button></div>
+            <input id="configFileInput" type="file" accept=".yml,.yaml" multiple hidden><input id="configFolderInput" type="file" webkitdirectory multiple hidden>
+            <form id="configRemoteForm" class="config-remote-form"><label>SSH host<input id="configHost" value="gadi.nci.org.au" autocomplete="off" aria-label="Gadi SSH host"></label><label>NCI username <span class="optional">optional</span><input id="configUsername" autocomplete="username" placeholder="From SSH config if blank"></label><label>File or directory on Gadi <span class="optional">leave blank for user config</span><input id="configPath" placeholder="/home/your-user/.config/esmvaltool" aria-label="Gadi configuration path"></label><button id="configLoadRemote" class="button subtle" type="submit">Load from Gadi</button></form>
+            <p class="config-explain">Later files override earlier values. Nested settings merge. ESMValCore defaults and command line options can also affect a run.</p><p id="configStatus" class="config-status" role="status"></p>
           </div>
-          <p class="hint">Dataset discovery and submission use these settings. For native ACCESS runs, select a configuration containing the prepared MOPPy manifest.</p>
+          <div id="configFileList" class="config-file-list"></div>
+          <div id="configOverview"></div>
+          <div id="configSources"></div>
+          <div id="configSettings"></div>
+          <div id="configOverrides"></div>
         </details>
-        <p class="hint">Saved in this browser for this Studio URL. Changes apply to future submissions. Working directory and storage are configured separately in the run review.</p>
-        <p id="settingsError" class="remote-error" role="alert" hidden></p>
       </div>
-      <div class="modal-footer"><button id="cancelSettings" class="button ghost" type="button">Cancel</button><button class="button primary" type="submit">Save settings</button></div>
-    </form>
+      <div class="modal-footer"><button id="cancelSettings" class="button ghost" type="button">Cancel</button><button class="button primary" type="submit" form="studioSettingsForm">Save settings</button></div>
+    </div>
   </div>
   <input id="fileInput" type="file" accept=".yml,.yaml,text/yaml" hidden>
   <script src="variables.js?v=studio-variable-labels-1" defer></script>
   <script src="native.js?v=studio-variable-labels-1" defer></script>
   <script src="workspace.js?v=studio-diagnostics-edit-5" defer></script>
-  <script src="diagnostics.js?v=studio-variable-labels-1" defer></script>
+  <script src="diagnostics.js?v=studio-settings-config-1" defer></script>
   <script src="diagnostic-sources.js?v=studio-diagnostic-sources-2" defer></script>
   <script src="diagnostic-editor.js?v=studio-diagnostic-sources-2" defer></script>
   <script src="diagnostic-wizard.js?v=studio-variable-labels-1" defer></script>
   <script src="report-gallery.js?v=studio-shared-blocks-1" defer></script>
-  <script src="app.js?v=studio-recipe-titles-1" defer></script>
+  <script src="app.js?v=studio-settings-config-1" defer></script>
   <script src="shared-spaces.js?v=studio-diagnostic-sources-1" defer></script>
   <script src="evaluations.js?v=studio-diagnostic-sources-1" defer></script>
 </body>
