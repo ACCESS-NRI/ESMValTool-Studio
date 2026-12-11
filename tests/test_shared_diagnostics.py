@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -9,11 +10,12 @@ from fastapi import HTTPException
 from esmval_gui import app, shared_diagnostics as diagnostics, shared_spaces as shared
 
 
+@unittest.skipUnless(os.name == 'posix', 'Reading published archives uses ARE POSIX file descriptors')
 class SharedDiagnosticTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.state = self.root / 'reader-state'
         self.space = shared.save_space(self.state, shared.SpaceInput(name='Shared', path=str(self.root)))
         self.identifier = '0123456789abcdef'
@@ -120,11 +122,13 @@ class SharedDiagnosticTests(unittest.TestCase):
         with self.assertRaisesRegex(FileNotFoundError, 'not included'):
             diagnostics.source(self.state, self.space['id'], self.identifier, 0, 0, library)
 
+
+class SharedDiagnosticAccessTests(unittest.TestCase):
     def test_unauthenticated_or_non_are_reader_cannot_access_sources(self):
         with patch.object(app, 'shared_user', side_effect=HTTPException(403, 'ARE required')), \
                 patch.object(diagnostics, 'source') as read:
             with self.assertRaises(HTTPException):
-                app.shared_diagnostic_source(self.space['id'], self.identifier, 0, 0)
+                app.shared_diagnostic_source('space', 'result', 0, 0)
             read.assert_not_called()
 
 

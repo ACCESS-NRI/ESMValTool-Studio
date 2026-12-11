@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,7 +18,8 @@ class RunDefaultsTests(unittest.TestCase):
             run_defaults.save(state, RemoteSettings(project='tm70', config_dir='/home/demo/config'))
             self.assertEqual(run_defaults.read(state), {'project': 'tm70', 'config_dir': '/home/demo/config'})
             self.assertEqual(run_defaults.read(Path(directory) / 'two'), {})
-            self.assertEqual((state / 'run-defaults.json').stat().st_mode & 0o777, 0o600)
+            if os.name == 'posix':
+                self.assertEqual((state / 'run-defaults.json').stat().st_mode & 0o777, 0o600)
 
     def test_saved_preferences_are_returned_at_startup_and_validate(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(app, 'STATE', Path(directory)):

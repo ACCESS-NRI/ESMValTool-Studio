@@ -15,7 +15,8 @@ from esmval_gui import app, evaluations, outputs, remote, shared_spaces as share
 class SharedSpaceTests(unittest.TestCase):
     def setUp(self):
         import grp
-        self.tmp = tempfile.TemporaryDirectory()
+        # The selected group must be able to traverse every ancestor of the test space.
+        self.tmp = tempfile.TemporaryDirectory(dir=Path('/tmp').resolve())
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.root.chmod(0o755)

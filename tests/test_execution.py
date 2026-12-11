@@ -71,6 +71,7 @@ class ExecutionTests(unittest.TestCase):
         self.assertIn("--output_dir /scratch/ab12/user/jobs/run/output", script)
         self.assertIn("exec > stdout.txt 2> stderr.txt", script)
 
+    @unittest.skipIf(sys.platform == "win32", "Direct PBS uses the ARE POSIX shell")
     @patch.dict(os.environ, {"ESMVAL_GUI_EXECUTION": "local"})
     def test_missing_are_mount_is_actionable(self):
         settings = remote.RemoteSettings(project="ab12", work_dir="/scratch/nonexistent_studio_test/user/jobs")

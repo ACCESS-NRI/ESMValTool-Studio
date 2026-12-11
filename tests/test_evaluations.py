@@ -35,7 +35,7 @@ class EvaluationTests(unittest.TestCase):
         (self.library/'recipe_b.yml').write_text(SOURCE)
         self.state = self.root/'state'
         self.spec = ev.BlockInput(name='Release test', recipe_paths=['recipe_a.yml','recipe_b.yml'],
-                                  output_dir=str(self.root/'outputs'), release_label='2.15')
+                                  output_dir='/scratch/ab12/outputs', release_label='2.15')
         self.settings = remote.RemoteSettings(project='ab12', work_dir='/ignored')
         self.block = ev.save_block(self.state,self.spec)
         patcher = patch.object(recipes,'available_recipe_root',return_value=self.library)
@@ -65,7 +65,8 @@ class EvaluationTests(unittest.TestCase):
         saved = ev.save_block(self.state,revised,self.block['id'])
         self.assertEqual(saved['id'],self.block['id'])
         self.assertEqual(saved['created_at'],self.block['created_at'])
-        self.assertEqual(ev.block_path(self.state,saved['id']).stat().st_mode & 0o777,0o600)
+        if os.name == 'posix':
+            self.assertEqual(ev.block_path(self.state, saved['id']).stat().st_mode & 0o777, 0o600)
 
     def test_recipe_history_matches_exact_paths_and_block(self):
         first = self.make_run()
@@ -81,10 +82,10 @@ class EvaluationTests(unittest.TestCase):
     def test_remove_block_hides_its_runs_and_preserves_jobs_and_files(self):
         first, second = self.make_run(), self.make_run()
         other = self.make_run(self.spec.model_copy(update={'name': 'Keep'}))
-        job = {'id': first['items'][0]['run_id'], 'evaluation_id': first['id']}
+        output = self.root / 'outputs' / 'plot.png'
+        job = {'id': first['items'][0]['run_id'], 'evaluation_id': first['id'], 'output_dir': str(output.parent)}
         job_path = self.state / (job['id'] + '.json')
         ev._write(job_path, job)
-        output = self.root / 'outputs' / 'plot.png'
         output.parent.mkdir(); output.write_bytes(b'output')
         snapshot = ev._source_path(self.state, first['id'], 0)
         with patch.object(remote, 'cancel') as cancel:
