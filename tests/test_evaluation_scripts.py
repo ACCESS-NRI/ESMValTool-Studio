@@ -13,7 +13,7 @@ class EvaluationScriptTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.library = self.root / 'recipes'
         self.library.mkdir()
         self.state = self.root / 'state'
@@ -29,7 +29,7 @@ class EvaluationScriptTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         block = evaluations.save_block(self.state, evaluations.BlockInput(
-            name='Custom diagnostics', recipe_paths=['recipe.yml'], output_dir=str(self.root / 'outputs')))
+            name='Custom diagnostics', recipe_paths=['recipe.yml'], output_dir='/scratch/ab12/outputs'))
         self.run = evaluations.create_run(self.state, block['id'], remote.RemoteSettings(project='ab12'))
 
     def read(self, path=None, index=0):

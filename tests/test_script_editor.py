@@ -9,7 +9,7 @@ class ScriptEditorTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        base = Path(temporary.name)
+        base = Path(temporary.name).resolve()
         self.root = base / 'recipes'; self.root.mkdir()
         self.scripts = base / 'diag_scripts' / 'example'; self.scripts.mkdir(parents=True)
         self.copies = base / 'copies'
@@ -39,7 +39,7 @@ diagnostics:
         result = self.edit(code=code)
         path = Path(result['script_path'])
         self.assertTrue(path.is_relative_to(self.copies))
-        self.assertTrue(str(path).endswith('/example/plot.py'))
+        self.assertEqual(path.parts[-2:], ('example', 'plot.py'))
         self.assertEqual(path.read_text(), code)
         self.assertEqual((self.scripts / 'plot.py').read_text(), self.code)
         model = result['summary']['model']

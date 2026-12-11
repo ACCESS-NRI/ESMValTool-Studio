@@ -168,7 +168,7 @@ const runTabs = ['runs', 'results', 'logs'];
 const activeJobStates = ['queued', 'running', 'held', 'waiting', 'exiting', 'suspended', 'moving'];
 const navigation = {ready: false, restoring: false, queued: false, replace: false};
 const navigationKey = 'esmvalStudioNavigation';
-const editorTabs = ['about', 'diagnostics', 'pipeline', 'builder', 'yaml', 'changes', 'config', ...runTabs];
+const editorTabs = ['about', 'diagnostics', 'pipeline', 'builder', 'yaml', 'changes', ...runTabs];
 const evaluationPanes = ['definition', 'gallery', 'runs'];
 function currentNavigation() {
   const route = {view: state.view || 'gallery'};
@@ -2563,7 +2563,8 @@ $('saveRecipeAs').addEventListener('click', () => saveRecipe(true));
 $('exportNotebook').addEventListener('click', exportRecipeNotebook);
 document.addEventListener('keydown', (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && state.view === 'editor') {
-    event.preventDefault(); saveRecipe(event.shiftKey);
+    event.preventDefault();
+    if ($('settingsModal').hidden) saveRecipe(event.shiftKey);
   }
 });
 $('openDemoRecipe').addEventListener('click', async () => {
@@ -2675,6 +2676,7 @@ $('authForm').addEventListener('submit', async (event) => {
   } finally { $('authSubmit').disabled = false; }
 });
 globalThis.StudioUX?.initialize();
+renderConfig();
 restoreSettings();
 setView('gallery');
 initializeNavigation();

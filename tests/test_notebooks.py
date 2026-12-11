@@ -235,7 +235,7 @@ class NotebookTests(unittest.TestCase):
     def test_empty_scripts_and_nonfinite_yaml_numbers_prepare(self):
         (self.scripts / 'examples/plot.py').write_text('')
         self.prepare(self.export())
-        (self.scripts / 'examples/plot.py').write_text(SCRIPT)
+        (self.scripts / 'examples/plot.py').write_text(SCRIPT, encoding='utf-8')
         source = RECIPE.replace("title: 'A title'", 'missing_value: .nan, upper_bound: .inf')
         namespace = self.prepare(self.export(source))
         self.assertEqual(namespace['seen'][0]['upper_bound'], float('inf'))

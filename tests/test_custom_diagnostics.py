@@ -12,7 +12,7 @@ class CustomDiagnosticTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.base = Path(temporary.name)
+        self.base = Path(temporary.name).resolve()
         self.copies = self.base / 'copies'
         self.source = '''# Preserve this recipe
 datasets:

@@ -15,13 +15,17 @@ from esmval_gui import app, evaluations, outputs, remote, shared_spaces as share
 class SharedSpaceTests(unittest.TestCase):
     def setUp(self):
         import grp
-        self.tmp = tempfile.TemporaryDirectory()
+        # The selected group must be able to traverse every ancestor of the test space.
+        self.tmp = tempfile.TemporaryDirectory(dir=Path('/tmp').resolve())
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.root.chmod(0o755)
         self.state = self.root / 'private-state'
         self.destination = self.root / 'shared'
-        self.destination.mkdir(mode=0o750)
+        self.destination.mkdir(mode=0o700)
+        # A new directory can inherit the temporary parent's group on macOS.
+        os.chown(self.destination, -1, os.getegid())
+        self.destination.chmod(0o750)
         self.source = self.root / 'run/output'
         self.source.mkdir(parents=True)
         (self.source / 'plots').mkdir()

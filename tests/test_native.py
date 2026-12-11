@@ -168,10 +168,11 @@ diagnostics:
             source = recipe().replace("scripts: {}", "scripts: {custom: {script: diagnostics/front.py}, installed: {script: examples/diagnostic.py}}")
             path = root / "recipe.yml"; path.write_text(source)
             payload = subprocess.run([sys.executable, "-c", native._READ_RECIPE], input=json.dumps([str(path), str(root)]), text=True, capture_output=True, check=True).stdout
-            with patch.object(remote, "execute", return_value=payload):
-                result = native.read_prepared(remote.RemoteSettings(), str(path), str(root))
+            with patch.object(remote, "execute", return_value=payload) as execute:
+                result = native.read_prepared(remote.RemoteSettings(), "/scratch/ab12/recipe.yml", "/scratch/ab12")
+            self.assertEqual(json.loads(execute.call_args.args[2]), ["/scratch/ab12/recipe.yml", "/scratch/ab12"])
             scripts = recipes.parse_recipe(result["yaml"])["diagnostics"]["front"]["scripts"]
-            self.assertEqual(scripts["custom"]["script"], str(custom))
+            self.assertEqual(scripts["custom"]["script"], str(custom.resolve()))
             self.assertEqual(scripts["installed"]["script"], "examples/diagnostic.py")
 
     @unittest.skipIf(sys.platform == "win32", "ARE uses the POSIX shell")
@@ -191,7 +192,7 @@ diagnostics:
                     patch.object(remote, "ssh", side_effect=AssertionError("ARE must read files directly")):
                 result = native.read_prepared(remote.RemoteSettings(), str(path), str(root))
             scripts = recipes.parse_recipe(result["yaml"])["diagnostics"]["front"]["scripts"]
-            self.assertEqual(scripts["custom"]["script"], str(custom))
+            self.assertEqual(scripts["custom"]["script"], str(custom.resolve()))
 
 
 class NativeApiTests(unittest.TestCase):
@@ -203,6 +204,7 @@ class NativeApiTests(unittest.TestCase):
         self.assertEqual(caught.exception.status_code, 400)
         self.assertIn("manifest changed", caught.exception.detail)
 
+    @unittest.skipIf(sys.platform == "win32", "Direct ARE preflight reads configuration through the POSIX shell")
     def test_native_preflight_adds_matched_storage_without_scanning_data_files(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"ESMVAL_GUI_EXECUTION": "local"}):
             root = Path(tmp)

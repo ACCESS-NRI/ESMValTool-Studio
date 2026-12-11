@@ -19,6 +19,9 @@ with tempfile.TemporaryDirectory() as tmp:
     scripts = base / 'diag_scripts'; scripts.mkdir()
     os.environ['ESMVAL_GUI_RECIPE_ROOT'] = str(library)
     app.STATE = base / 'state'
+    config = base / 'config'; config.mkdir()
+    (config / 'gadi.yml').write_text('log_level: info')
+    os.environ['ESMVALTOOL_CONFIG_DIR'] = str(config)
     docs = base / 'docs'; figures = docs / 'recipes' / 'figures'; figures.mkdir(parents=True)
     os.environ['ESMVAL_GUI_DOCS_ROOT'] = str(docs)
     blocks = []
@@ -47,6 +50,19 @@ with tempfile.TemporaryDirectory() as tmp:
       const errors = []; page.on('pageerror', error => errors.push(error.message));
       await page.addInitScript(value => sessionStorage.setItem('esmval-gui-access-token', value), token);
       await page.goto(`http://127.0.0.1:${port}`);
+      await page.locator('#studioSettingsButton').click();
+      await page.getByText('ESMValTool configuration', {exact: true}).click();
+      const picker = page.waitForEvent('filechooser');
+      await page.getByRole('button', {name: 'Open YAML files'}).click();
+      await (await picker).setFiles([
+        {name: 'base.yml', mimeType: 'application/yaml', buffer: Buffer.from('output_dir: /base')},
+        {name: 'site.yml', mimeType: 'application/yaml', buffer: Buffer.from('output_dir: /site')},
+      ]);
+      const merged = page.locator('#configSettings');
+      await merged.getByText('/site', {exact: true}).waitFor();
+      await page.getByRole('button', {name: 'Move site.yml earlier'}).click();
+      await merged.getByText('/base', {exact: true}).waitFor();
+      await page.locator('#cancelSettings').click();
       await page.locator('.recipe-card').first().click();
       await page.locator('[data-tab="diagnostics"]').click();
       await page.getByRole('heading', {name: 'Compare temperature climatologies', exact: true}).waitFor();
@@ -70,9 +86,21 @@ with tempfile.TemporaryDirectory() as tmp:
       assert.equal(await page.locator('#dwPanel').isVisible(), false);
       assert.equal(await page.locator('#librarySidebar').isVisible(), false);
       assert.equal(await page.locator('#diagnosticWorkspace table:visible').count(), 0);
-      for (const tab of ['pipeline', 'builder', 'yaml', 'changes', 'config']) {
+      for (const tab of ['pipeline', 'builder', 'yaml', 'changes']) {
         assert.equal(await page.locator(`[data-tab="${tab}"]`).isVisible(), true, `${tab} must remain accessible`);
       }
+      assert.equal(await page.locator('[data-tab="config"], [data-dw-tab="config"]').count(), 0);
+      await page.locator('#studioSettingsButton').click();
+      assert.equal(await merged.getByText('/base', {exact: true}).isVisible(), true);
+      await page.locator('#configClear').click();
+      await page.locator('#configFileList .config-empty').waitFor();
+      await page.locator('#defaultComputeProject').fill('ab12');
+      await page.getByRole('button', {name: 'Load from Gadi'}).click();
+      await merged.getByText('info', {exact: true}).waitFor();
+      assert.doesNotMatch(await page.locator('#studioProjectLabel').textContent(), /ab12/);
+      await page.getByRole('button', {name: 'Save settings'}).click();
+      await page.locator('#settingsModal').waitFor({state: 'hidden'});
+      assert.match(await page.locator('#studioProjectLabel').textContent(), /ab12/);
       await page.locator('[data-dw-editor="temperature"]').click();
       await page.waitForFunction(() => !document.getElementById('deCode').disabled);
       const originalCode = await page.locator('#deCode').inputValue();

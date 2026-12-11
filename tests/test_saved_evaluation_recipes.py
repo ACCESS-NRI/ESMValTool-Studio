@@ -18,7 +18,7 @@ class SavedRecipeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(recipes, 'available_recipe_root', return_value=None), patch.object(remote, 'submit') as submit:
             state=Path(tmp); path='cm3/custom.yml'
             settings=remote.RemoteSettings(project='iq82', ncpus=4, memory_gb=64, config_dir='/scratch/iq82/config', moppy_source='/scratch/iq82/moppy/src', analysis3_module='conda/analysis3-26.10')
-            spec=ev.BlockInput(name='CM3 control', recipe_paths=[path], recipe_sources={path:SOURCE}, recipe_settings={path:settings}, output_dir=tmp+'/output')
+            spec=ev.BlockInput(name='CM3 control', recipe_paths=[path], recipe_sources={path:SOURCE}, recipe_settings={path:settings}, output_dir='/scratch/iq82/output')
             block=ev.save_block(state,spec)
             block=ev.save_block(state,ev.BlockInput(**block),block['id'])
             preview=app.evaluation_preview(app.EvaluationPreview(recipe_path=path,recipe_source=SOURCE))
@@ -49,7 +49,7 @@ class SavedRecipeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);(root/'a.yml').write_text(SOURCE)
             defaults=remote.RemoteSettings(project='iq82',ncpus=4,memory_gb=64)
-            spec=ev.BlockInput(name='library',recipe_paths=['a.yml'],recipe_settings={'a.yml':defaults},output_dir=tmp+'/out')
+            spec=ev.BlockInput(name='library',recipe_paths=['a.yml'],recipe_settings={'a.yml':defaults},output_dir='/scratch/iq82/out')
             state=root/'state';b=ev.save_block(state,spec)
             with patch.object(recipes,'available_recipe_root',return_value=root):
                 run=ev.create_run(state,b['id'],defaults,{'a.yml':defaults.model_copy(update={'memory_gb':80})})
